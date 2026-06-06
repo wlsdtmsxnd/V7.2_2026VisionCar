@@ -1,0 +1,393 @@
+// ==========================================
+// main.c — 主入口: 初始化、主循环、按键处理、IPS200显示
+// ==========================================
+// 职责:
+//   1. 系统初始化 (时钟/外设/中断/模块)
+//   2. 主循环调度 (控制/地图/按键/蜂鸣器/显示)
+//   3. 按键扫描与响应 (翻页/微调开关/启动)
+//   4. IPS200 调试页面渲染 (Page 1~2)
+// ==========================================
+
+#include "zf_common_headfile.h"
+#include "car_control.h"
+#include "art_uart.h"
+#include "map_unify.h"
+#include "wireless_uart.h"
+#include "encoder.h"
+#include "beep.h"
+#include "motor.h"
+#include "imu.h"
+#include "pid.h"
+
+// ==========================================
+// 外部引用 — 系统与状态
+// ==========================================
+extern volatile uint32 System_Run_Ms;
+uint32 Last_Oscilloscope_Time = 0;           // 虚拟示波器上次发送时间戳
+extern volatile uint8 car_flow_state;        // 主状态机 (0~5)
+extern volatile uint8 car_error_code;        // 错误码
+
+// ==========================================
+// 页面与周期宏定义
+// ==========================================
+#define DISPLAY_PAGE_STATUS            1u     // 状态总览页
+#define DISPLAY_PAGE_MAP               2u     // 地图显示页
+#define DISPLAY_PAGE_MAX               2u     // 翻页循环上限
+#define KEY_SCAN_PERIOD_MS        5u          // 按键扫描周期 (ms)
+#define MAP_REQUEST_POLL_PERIOD_MS 300u       // 地图请求轮询周期 (ms)
+
+// ==========================================
+// 全局状态变量
+// ==========================================
+uint8 Run = 0;                               // 运行标志: 0=待机, 1=运行
+uint8 Page = DISPLAY_PAGE_STATUS;            // 当前显示页
+uint8 Turn_Page_Flag = 0;                    // 翻页刷新标记
+
+// ==========================================
+// 外部引用 — 视觉定位
+// ==========================================
+extern volatile uint16 Vision_Pos_X;          // 视觉像素坐标 X
+extern volatile uint16 Vision_Pos_Y;          // 视觉像素坐标 Y
+extern volatile uint32 Vision_Last_Update_Time; // 视觉数据最后更新时间
+
+// ==========================================
+// 按键硬件定义
+// ==========================================
+static const gpio_pin_enum display_key_pin[KEY_NUMBER] = KEY_LIST;
+
+// ==========================================
+// display_key_all_released — 检测所有按键是否已释放
+// 返回: 1=全部释放, 0=仍有按键按下
+// ==========================================
+static uint8 display_key_all_released(void)
+{
+    uint8 i;
+
+    for (i = 0; i < KEY_NUMBER; i++)
+    {
+        if (KEY_RELEASE_LEVEL != gpio_get_level(display_key_pin[i]))
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+// ==========================================
+// display_set_page — 统一页面切换入口
+// 自动处理翻页循环 (超出范围时环形翻转)
+// 设置 Turn_Page_Flag 触发 ips200_show() 清屏重绘
+// ==========================================
+static void display_set_page(uint8 page)
+{
+    if (page < DISPLAY_PAGE_STATUS)
+    {
+        page = DISPLAY_PAGE_MAX;
+    }
+    else if (page > DISPLAY_PAGE_MAX)
+    {
+        page = DISPLAY_PAGE_STATUS;
+    }
+
+    if (Page != page)
+    {
+        Page = page;
+        Turn_Page_Flag = 1;
+    }
+}
+
+// ==========================================
+// key_short_pressed — 按键短按判定封装
+// ==========================================
+static uint8 key_short_pressed(key_index_enum key)
+{
+    return (key_get_state(key) == KEY_SHORT_PRESS);
+}
+
+// ==========================================
+// key_execute — 按键响应分发
+// KEY_1: 翻页 (Page 1↔2 循环)
+// KEY_2: Target_Pos_X 调节 → 触发 moving_position (步长 0.2m, 0~3.0m)
+// KEY_3: Target_Pos_Y 调节 → 触发 moving_position (步长 0.2m, 0~3.0m)
+// KEY_4: 发车 (Run=1) — 仅启动, 不停车
+// ==========================================
+void key_execute(void)
+{
+    // ---- KEY_1: 翻页 ----
+    if (key_short_pressed(KEY_1))
+    {
+        display_set_page(Page + 1);
+    }
+
+    // ---- KEY_2: Target_Pos_X 调节 → move_to_position (步长 0.2m, 0~3.0m) ----
+    if (key_short_pressed(KEY_2) && (Page == DISPLAY_PAGE_STATUS || Page == DISPLAY_PAGE_MAP))
+    {
+        Target_Pos_X += 0.2f;
+        if (Target_Pos_X > 3.0f) Target_Pos_X = 0.0f;
+        move_to_position(Target_Pos_X, Target_Pos_Y);  // 重置段/查LUT/触发moving_position
+    }
+
+    // ---- KEY_3: Target_Pos_Y 调节 → move_to_position (步长 0.2m, 0~3.0m) ----
+    if (key_short_pressed(KEY_3) && (Page == DISPLAY_PAGE_STATUS || Page == DISPLAY_PAGE_MAP))
+    {
+        Target_Pos_Y += 0.2f;
+        if (Target_Pos_Y > 3.0f) Target_Pos_Y = 0.0f;
+        move_to_position(Target_Pos_X, Target_Pos_Y);  // 重置段/查LUT/触发moving_position
+    }
+
+    // ---- KEY_4: 发车 (置位 + 启动路点执行) ----
+    if (key_short_pressed(KEY_4))
+    {
+        Run = 1;
+        execute_global_path();   // 启动路点状态机 (action_state=1)
+    }
+
+    key_clear_all_state();     // 消费本次按键状态，防止重复触发
+}
+
+// ==========================================
+// key_scan_is_allowed — 按键扫描安全门
+// 返回 0 (禁止扫描) 的情况:
+//   - 运行中且正在执行路径 (EXEC_PATH)
+//   - 运行中且子动作进行中 (action_state≠0)
+//   - 运行中且位置环模式激活 (position_ring_mode≠0)
+// 待机 (Run=0) 时始终允许扫描
+// ==========================================
+static uint8 key_scan_is_allowed(void)
+{
+    if (!Run)
+    {
+        return 1;
+    }
+
+    if (car_flow_state == CAR_FLOW_EXEC_PATH ||
+        action_state != 0 ||
+        position_ring_mode != 0)
+    {
+        return 0;
+    }
+
+    return 1;
+}
+
+// ==========================================
+// key_task — 按键扫描任务
+// 采用状态锁防止运动中误触:
+//   运行中→先锁死 (丢弃按键), 等全部释放后才解锁
+//   解锁后按 KEY_SCAN_PERIOD_MS 周期正常扫描
+// ==========================================
+static void key_task(void)
+{
+    static uint32 last_key_scan_ms = 0;
+    static uint8 key_scan_locked = 0;
+
+    if (!key_scan_is_allowed())
+    {
+        if (!key_scan_locked)
+        {
+            key_clear_all_state();
+            key_scan_locked = 1;
+        }
+        last_key_scan_ms = System_Run_Ms;
+        return;
+    }
+
+    if (key_scan_locked)
+    {
+        if (!display_key_all_released())
+        {
+            last_key_scan_ms = System_Run_Ms;
+            return;
+        }
+
+        key_scanner();
+        key_clear_all_state();
+        key_scan_locked = 0;
+        last_key_scan_ms = System_Run_Ms;
+    }
+
+    if ((System_Run_Ms - last_key_scan_ms) >= KEY_SCAN_PERIOD_MS)
+    {
+        last_key_scan_ms = System_Run_Ms;
+        key_scanner();
+        key_execute();
+    }
+}
+
+// ==========================================
+// map_request_poll_task — 地图请求轮询任务
+// 仅在 Run=1 且状态为 WAIT_MAP 时生效
+// 每隔 MAP_REQUEST_POLL_PERIOD_MS 向摄像头请求一次地图帧
+// ==========================================
+static void map_request_poll_task(void)
+{
+    static uint32 last_map_request_poll_ms = 0;
+
+    if (!Run || car_flow_state != CAR_FLOW_WAIT_MAP)
+    {
+        last_map_request_poll_ms = System_Run_Ms;
+        return;
+    }
+
+    if ((System_Run_Ms - last_map_request_poll_ms) >= MAP_REQUEST_POLL_PERIOD_MS)
+    {
+        last_map_request_poll_ms = System_Run_Ms;
+        vision_uart_poll_map_request();
+    }
+}
+
+// ==========================================
+// 外部引用 — 显示变量 (ips200_show 使用)
+// ==========================================
+extern float Active_Pos_X;            // 融合后全局米制位置 X
+extern float Active_Pos_Y;            // 融合后全局米制位置 Y
+extern float Target_Pos_X;            // 目标全局位置 X
+extern float Target_Pos_Y;            // 目标全局位置 Y
+extern float Segment_Distance;        // 当前段总距离
+extern float Global_Vel_X;            // 全局速度 X
+extern float Global_Vel_Y;            // 全局速度 Y
+extern float Target_V_X;              // 车身系目标速度 X (横移, m/s)
+extern float Target_V_Y;              // 车身系目标速度 Y (纵移, m/s)
+extern float Encoder_Rel_X;           // 编码器相对位移 X
+extern float Encoder_Rel_Y;           // 编码器相对位移 Y
+extern float IMU_Yaw_360;            // 包装航向角 [0, 360) (度)
+
+extern uint8 action_state;            // 动作子状态
+
+// ==========================================
+// ips200_show — IPS200 调试显示屏渲染 (人眼观察)
+// 240×320 竖屏, 8×16 默认字体
+// Page 1: 状态总览 (位姿/速度/编码器/融合)
+// Page 2: 地图显示 (ips200_show_map)
+// 翻页时 (Turn_Page_Flag) 先清屏再重绘
+// ==========================================
+void ips200_show(void)
+{
+    if(Turn_Page_Flag)
+    {
+        ips200_clear();
+        Turn_Page_Flag = 0;
+    }
+
+    if(1 == Page)
+    {
+        // ===== Page 1: 精简状态概览 (240x320, 8x16font) =====
+        // Row 0: 状态条
+        ips200_show_string(0, 0, "F:");
+        ips200_show_int   (16, 0, car_flow_state, 1);
+        ips200_show_string(40, 0, "E:");
+        ips200_show_int   (56, 0, car_error_code, 1);
+        ips200_show_string(80, 0, "R");
+        ips200_show_int   (96, 0, Run, 1);
+        ips200_show_string(112, 0, "a:");
+        ips200_show_int   (128, 0, action_state, 1);//导航状态
+
+        // Row 1: 位置环状态
+        ips200_show_string(0, 18, "ring:");
+        ips200_show_int   (40, 18, position_ring_mode, 1);
+
+        // Row 3-7: 位置 (每行 Y 间隔 18px)
+        ips200_show_string(0, 44, "APosX:");
+        ips200_show_float (48, 44, Active_Pos_X, 3, 2);
+        ips200_show_string(0, 62, "APosY:");
+        ips200_show_float (48, 62, Active_Pos_Y, 3, 2);
+        ips200_show_string(0, 80, "TPosX:");
+        ips200_show_float (48, 80, Target_Pos_X, 3, 2);
+        ips200_show_string(0, 98, "TPosY:");
+        ips200_show_float (48, 98, Target_Pos_Y, 3, 2);
+
+        // Row 8-9: 速度
+        ips200_show_string(0, 140, "GVelX:");
+        ips200_show_float (48, 140, Global_Vel_X, 3, 2);
+        ips200_show_string(0, 158, "GVelY:");
+        ips200_show_float (48, 158, Global_Vel_Y, 3, 2);
+
+        // Row 10-11: 编码器 (4 values per line, 每个值 40px宽)
+        ips200_show_string(0, 182, "FE:");
+        ips200_show_float (24, 182, Filtered_Encoder[0], 3, 1);
+        ips200_show_float (72, 182, Filtered_Encoder[1], 3, 1);
+        ips200_show_float (120, 182, Filtered_Encoder[2], 3, 1);
+        ips200_show_float (168, 182, Filtered_Encoder[3], 3, 1);
+
+        ips200_show_string(0, 200, "TE:");
+        ips200_show_float (24, 200, Target_Encoder[0], 3, 1);
+        ips200_show_float (72, 200, Target_Encoder[1], 3, 1);
+        ips200_show_float (120, 200, Target_Encoder[2], 3, 1);
+        ips200_show_float (168, 200, Target_Encoder[3], 3, 1);
+
+        // Row 12-13: 目标位置
+        ips200_show_string(0, 224, "TPosX:");
+        ips200_show_float (48, 224, Target_Pos_X, 3, 2);
+        ips200_show_string(0, 242, "TPosY:");
+        ips200_show_float (48, 242, Target_Pos_Y, 3, 2);
+
+        // Row 14: 偏航角
+        ips200_show_string(0, 266, "Yaw:");
+        ips200_show_float (40, 266, IMU_Yaw_360, 3, 2);
+
+        ips200_show_string(56, 296, "[2]TPX [3]TPY [4]GO");
+    }
+
+    ips200_show_map();
+}
+
+// ==========================================
+// main — 程序入口
+// 启动流程: 时钟→调试→模块初始化→中断→主循环
+// 主循环: 控制→地图轮询→按键→蜂鸣器→显示
+// ==========================================
+int main(void)
+{
+    // ---- 第1阶段: 核心初始化 ----
+    clock_init(SYSTEM_CLOCK_600M);        // 系统时钟 600MHz
+    debug_init();                          // 调试串口
+
+    system_delay_ms(300);                  // 等待外设上电稳定
+
+    // ---- 第2阶段: 外设模块初始化 ----
+    key_init(5);                           // 5键扫描
+    beep_init();                           // 蜂鸣器
+    imu660ra_init();                       // IMU660RA (SPI)
+    my_motor_init();                       // 电机 GPIO/PWM
+    my_encoder_init();                     // 四路编码器 (QTIMER)
+    my_uart_init();                        // UART1(摄像头) + UART4(无线)
+    my_ips200_init();                      // IPS200 调试屏 (SPI)
+//  my_wireless_uart_init();               // 无线调试/虚拟示波器 (按需)
+
+    system_delay_ms(500);                  // 等待传感器稳定
+    imu_gyroOffset_init();                 // 陀螺仪零偏校准 (静止)
+
+    map_init();                            // 地图结构初始化 (12×16 网格)
+
+    car_pose_init(Car_Start_X, Car_Start_Y, Car_Start_Yaw);     // 初始位姿: 全局(0.1,1.1)m,
+    waypoint_clear();
+    waypoint_add(2.7f, 1.1f, -1.0f);
+    // ---- 第3阶段: 中断配置 ----
+    // 优先级: PIT(0) > 摄像头UART(1) > 无线UART(2)
+    interrupt_set_priority(PIT_IRQn, 0);         // 1ms PIT — 最高优先级
+    interrupt_set_priority(LPUART1_IRQn, 1);     // 摄像头 UART
+    interrupt_set_priority(LPUART4_IRQn, 2);     // 无线调试 UART
+
+    pit_ms_init(PIT_CH0, 1);                     // PIT 通道0, 1ms 周期
+    uart_rx_interrupt(UART_1, ZF_ENABLE);        // 使能摄像头串口接收中断
+    interrupt_global_enable(0);                  // 全局中断开启 (优先级阈值0)
+
+    beep_trigger = 1;                            // 启动蜂鸣提示
+
+    // ---- 第4阶段: 主循环 (无限循环) ----
+    while(1)
+    {
+        key_task();                       // 按键扫描与响应
+        beep_run();                       // 蜂鸣器状态机
+        ips200_show();                    // IPS200 调试显示刷新
+//      wireless_turn_para();             // 无线调参 (按需)
+
+        // 虚拟示波器 — 20ms 周期发送 (按需启用)
+//      if(System_Run_Ms - Last_Oscilloscope_Time >= 20)
+//      {
+//          Last_Oscilloscope_Time = System_Run_Ms;
+//          wireless_uart_update();
+//      }
+    }
+}

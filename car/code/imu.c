@@ -1,0 +1,174 @@
+#include "zf_common_headfile.h"
+#include "imu.h"
+#include "pid.h"
+#include "function.h"
+
+#define IMU_CTRL_PERIOD   0.005f  // IMU 解算周期 5ms (200Hz)
+#define GYRO_LSB_2000     16.4f   // 陀螺仪 LSB 灵敏度
+#define ACC_LSB_8G        4096.0f // 加速度计 LSB 灵敏度
+#define LPF_ALPHA         0.3f    // 加速度计低通滤波系数
+
+// 陀螺仪 Z 轴比例因子补偿 (360 / 357.85 ≈ 1.0060)
+#define GYRO_Z_SCALE      1.00074f 
+
+// =========================================================
+// 基础参数配置与 PID 实例化
+// =========================================================
+// 基准 Kp 设为较小值，防日常行驶中的轻微震动
+float ahrs_Kp_base = 0.15f;     
+float ahrs_Ki_base = 0.001f;   
+
+float GyroOffset_X = 0, GyroOffset_Y = 0, GyroOffset_Z = 0;
+
+float IMU_Yaw_Angle = 0.0f;      // +-180 内绝对角度
+float IMU_Yaw_Total = 0.0f;      // 累计航向角 (无界, 内部使用)
+float IMU_Yaw_360  = 0.0f;       // 包装航向角 [0, 360), 供外部控制使用
+float IMU_Gyro_Z_deg_s = 0.0f;   // 瞬时角速度
+
+static float q0 = 1.0f, q1 = 0.0f, q2 = 0.0f, q3 = 0.0f; 
+static float ex_int = 0.0f, ey_int = 0.0f, ez_int = 0.0f; 
+static float acc_filt_x = 0, acc_filt_y = 0, acc_filt_z = 0;
+static float yaw_old = 0.0f;
+
+// =========================================================
+// 1. 陀螺仪开机校准 
+// =========================================================
+void imu_gyroOffset_init(void) {
+    long sum_x = 0, sum_y = 0, sum_z = 0;
+    for (uint16_t i = 0; i < 1000; i++) {
+        imu660ra_get_gyro();
+        sum_x += imu660ra_gyro_x;
+        sum_y += imu660ra_gyro_y;
+        sum_z += imu660ra_gyro_z;
+        system_delay_ms(2); 
+    }
+    GyroOffset_X = (float)sum_x / 1000.0f;
+    GyroOffset_Y = (float)sum_y / 1000.0f;
+    GyroOffset_Z = (float)sum_z / 1000.0f;
+}
+
+// 供 50ms 状态机使用的接口：清除累计误差
+void imu_reset_yaw(void) {
+    IMU_Yaw_Total = 0.0f;
+}
+
+// =========================================================
+// 3. 5ms 极速姿态解算 
+// =========================================================
+void imu_update(void) {
+    imu660ra_get_gyro();
+    imu660ra_get_acc();
+
+    // 1. 读取并转换为物理单位
+    float acc_raw_x = (float)imu660ra_acc_x / ACC_LSB_8G;
+    float acc_raw_y = (float)imu660ra_acc_y / ACC_LSB_8G;
+    float acc_raw_z = (float)imu660ra_acc_z / ACC_LSB_8G;
+
+    acc_filt_x = (acc_raw_x * LPF_ALPHA) + acc_filt_x * (1.0f - LPF_ALPHA);
+    acc_filt_y = (acc_raw_y * LPF_ALPHA) + acc_filt_y * (1.0f - LPF_ALPHA);
+    acc_filt_z = (acc_raw_z * LPF_ALPHA) + acc_filt_z * (1.0f - LPF_ALPHA);
+
+    // 应用比例因子补偿
+    float gyro_z_raw = (((float)imu660ra_gyro_z - GyroOffset_Z) / GYRO_LSB_2000) * GYRO_Z_SCALE;
+    
+    // 陀螺仪 Z 轴极小底噪死区
+    if(fabsf(gyro_z_raw) < 0.15f) {
+        gyro_z_raw = 0.0f; 
+    }
+    IMU_Gyro_Z_deg_s = gyro_z_raw;
+
+    // 动态加速度拒绝
+    float acc_mag_sq = acc_filt_x * acc_filt_x + acc_filt_y * acc_filt_y + acc_filt_z * acc_filt_z;
+    
+    float current_Kp = ahrs_Kp_base;
+    float current_Ki = ahrs_Ki_base;
+
+    if(acc_mag_sq < 0.8f || acc_mag_sq > 1.2f) {
+        current_Kp = 0.0f; 
+        current_Ki = 0.0f;
+        // 斩断积分拖尾
+        ex_int = 0.0f; 
+        ey_int = 0.0f; 
+        ez_int = 0.0f; 
+    }
+
+    float gx = DEG2RAD(((float)imu660ra_gyro_x - GyroOffset_X) / GYRO_LSB_2000);
+    float gy = DEG2RAD(((float)imu660ra_gyro_y - GyroOffset_Y) / GYRO_LSB_2000);
+    float gz = DEG2RAD(IMU_Gyro_Z_deg_s); 
+
+    float ax = acc_filt_x, ay = acc_filt_y, az = acc_filt_z;
+    
+    if((ax == 0.0f) && (ay == 0.0f) && (az == 0.0f)) return;
+
+    float norm = invSqrt(ax * ax + ay * ay + az * az);
+    ax *= norm; ay *= norm; az *= norm;
+
+    float vx = 2.0f * (q1 * q3 - q0 * q2);
+    float vy = 2.0f * (q0 * q1 + q2 * q3);
+    float vz = q0 * q0 - q1 * q1 - q2 * q2 + q3 * q3;
+
+    float ex = ay * vz - az * vy;
+    float ey = az * vx - ax * vz;
+    float ez = ax * vy - ay * vx;
+
+    ex_int += ex * current_Ki * IMU_CTRL_PERIOD;
+    ey_int += ey * current_Ki * IMU_CTRL_PERIOD;
+    ez_int += ez * current_Ki * IMU_CTRL_PERIOD;
+
+    gx += current_Kp * ex + ex_int;
+    gy += current_Kp * ey + ey_int;
+    gz += current_Kp * ez + ez_int;
+
+    float halfT = 0.5f * IMU_CTRL_PERIOD;
+    float q0_tmp = q0 + (-q1 * gx - q2 * gy - q3 * gz) * halfT;
+    float q1_tmp = q1 + ( q0 * gx + q2 * gz - q3 * gy) * halfT;
+    float q2_tmp = q2 + ( q0 * gy - q1 * gz + q3 * gx) * halfT;
+    float q3_tmp = q3 + ( q0 * gz + q1 * gy - q2 * gx) * halfT;
+
+    norm = invSqrt(q0_tmp * q0_tmp + q1_tmp * q1_tmp + q2_tmp * q2_tmp + q3_tmp * q3_tmp);
+    q0 = q0_tmp * norm; q1 = q1_tmp * norm; q2 = q2_tmp * norm; q3 = q3_tmp * norm;
+
+    IMU_Yaw_Angle = atan2(2.0f * q1 * q2 + 2.0f * q0 * q3, -2.0f * q2 * q2 - 2.0f * q3 * q3 + 1.0f) * 180.0f / PI;
+
+    float delta = IMU_Yaw_Angle - yaw_old;
+    if (delta < -180.0f) delta += 360.0f;
+    else if (delta > 180.0f) delta -= 360.0f;
+    
+    IMU_Yaw_Total += delta;
+    yaw_old = IMU_Yaw_Angle;
+
+    // 🔴 包装到 [0, 360) — 供外部控制使用，sin/cos 不受影响
+    IMU_Yaw_360 = fmodf(IMU_Yaw_Total, 360.0f);
+    if (IMU_Yaw_360 < 0.0f) IMU_Yaw_360 += 360.0f;
+}
+
+// =========================================================
+// 角速度内环 PID
+// =========================================================
+PID_t gyro_pid = {
+    .Kp = 2.2f,    // 5ms 极速环，Kp 提供快速反抗扭矩
+    .Ki = 0.0f,   // 极小积分，克服底盘机械静摩擦
+    .Kd = 0.05f,
+    .OutMax = 360.0f, // 逆解算允许的最大旋转修正量限幅 (具体量纲视逆运动学代码而定)
+    .OutMin = -360.0f
+};
+// =========================================================
+// =========================================================
+float gyro_control(float target_w)
+{
+    // 1. 设置目标期望角速度
+    gyro_pid.Target = target_w;
+
+    // 2. 传入当前真实角速度反馈
+    gyro_pid.Actual = IMU_Gyro_Z_deg_s;//  °/s
+
+    // 3. 先执行 PID 更新 (保证 ErrorLast 时新, D 项不会因死区跳过而尖峰)
+    position_pid_update(&gyro_pid);
+
+    // 4. 死区判断: 误差 < 1°/s 时冻结输出 (防止微小抖动)
+    if(fabsf(target_w - IMU_Gyro_Z_deg_s) < 1.0f)
+        return 0.0f;
+
+    // 5. 返回修正量
+    return gyro_pid.Out;
+}

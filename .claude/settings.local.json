@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pip show *)",
+      "Bash(pip install *)",
+      "Bash(python -c ' *)",
+      "Bash(python detect_encoding.py)",
+      "Bash(python convert_utf8.py)",
+      "Bash(del \"c:/Users/Wait/Desktop/VisionCar2026test/V6.7_vision_together_2/detect_encoding.py\")",
+      "Bash(del \"c:/Users/Wait/Desktop/VisionCar2026test/V6.7_vision_together_2/convert_utf8.py\")"
+    ]
+  }
+}
