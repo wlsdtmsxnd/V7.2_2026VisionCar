@@ -41,7 +41,7 @@ float Encoder_Pos_X = 0.0f;		//编码器积分出来的全局坐标
 float Encoder_Pos_Y = 0.0f;
 
 // ---- 初始位姿 (car_pose_init 使用) ----
-float Car_Start_X   = 0.1f;             // 初始 X 坐标 (m)
+float Car_Start_X   = 0.5f;             // 初始 X 坐标 (m)
 float Car_Start_Y   = 1.1f;             // 初始 Y 坐标 (m)
 float Car_Start_Yaw = 0.0f;           // 初始偏航角 (度)
 
@@ -79,27 +79,28 @@ typedef struct {
     float max_acc;     // 最大加速度 (m/s²)
     float max_dec;     // 最大减速度 (m/s²)
     float near_kp;     // P增益: V_cmd = kp*err, 与刹车曲线sqrt(2*a*err)取min
+    float min_vel;     // 最低速度地板 (m/s): 防止末端龟速爬行, 刹车曲线下限
     float predict_dt;  // 机械延迟预判时间 (s)
 } Grid_Step_Param_t;
 
 Grid_Step_Param_t Step_Param_X[6] = {
-    // max_vel, max_acc, max_dec, near_kp, predict_dt
-    {0.40f, 3.0f, 3.0f, 1.5f, 0.10f}, // [0] 默认 (steps=0: 无该轴移动, 但参数不可为0!)
-    {0.40f, 3.8f, 1.7f, 1.0f, 0.00f}, // [1] 走1格 (短距→低速防超调)
-    {0.40f, 3.2f, 1.5f, 1.5f, 0.10f}, // [2]
-    {0.40f, 3.0f, 1.5f, 1.5f, 0.10f}, // [3]
-    {0.40f, 3.0f, 1.5f, 1.5f, 0.10f}, // [4]
-    {0.40f, 1.5f, 1.5f, 1.5f, 0.10f}  // [5] 走5格及以上 (长距→高速)
+    // max_vel, max_acc, max_dec, near_kp, min_vel, predict_dt
+    {0.40f, 2.0f, 2.0f, 0.5f, 0.00f, 0.10f}, // [0] 默认 (steps=0: 无该轴移动, 但参数不可为0!)
+    {0.40f, 3.8f, 1.7f, 1.0f, 0.10f, 0.00f}, // [1] 走1格 (短距→低速防超调)
+    {0.40f, 3.2f, 1.5f, 1.5f, 0.10f, 0.10f}, // [2]
+    {0.40f, 3.2f, 1.5f, 1.5f, 0.10f, 0.10f}, // [3]
+    {0.40f, 3.2f, 1.5f, 1.5f, 0.10f, 0.10f}, // [4]
+    {0.40f, 3.2f, 1.5f, 1.5f, 0.10f, 0.12f}  // [5] 走5格及以上 (长距→高速)
 };
 
 Grid_Step_Param_t Step_Param_Y[6] = {
-    // max_vel, max_acc, max_dec, near_kp, predict_dt
-    {1.20f, 2.0f, 2.0f, 1.1f, 0.13f}, // [0] 默认 (steps=0: 无该轴移动, 但参数不可为0!)
-    {1.20f, 3.6f, 3.6f, 1.1f, 0.00f}, // [1] 走1格
-    {1.20f, 3.0f, 3.0f, 1.1f, 0.13f}, // [2]
-    {1.20f, 2.8f, 2.8f, 1.1f, 0.13f}, // [3]
-    {1.20f, 2.0f, 2.0f, 1.1f, 0.13f}, // [4]
-    {1.20f, 2.0f, 2.0f, 1.1f, 0.13f}  // [5] 走5格及以上
+    // max_vel, max_acc, max_dec, near_kp, min_vel, predict_dt
+    {0.40f, 2.0f, 2.0f, 0.3f, 0.00f, 0.00f}, // [0] 默认 (steps=0: 无该轴移动, 但参数不可为0!)
+    {0.40f, 2.5f, 2.5f, 4.0f, 0.06f, 0.00f}, // [1] 走1格
+    {0.80f, 1.4f, 1.4f, 5.1f, 0.06f, 0.15f}, // [2]
+    {0.50f, 2.0f, 2.5f, 4.0f, 0.06f, 0.10f}, // [3]
+    {1.20f, 2.0f, 2.0f, 1.1f, 0.06f, 0.10f}, // [4]
+    {0.80f, 1.4f, 0.5f, 1.3f, 0.06f, 0.10f}  // [5] 走5格及以上
 };
 
 // ---- 外部变量声明 ----
@@ -272,11 +273,11 @@ void encoder_to_speed(void) {
 // 静态锁位PID（X/Y独立参数）
 // =======================================================================
 PID_t Lock_Pos_X_Pid = {
-    .Kp = 1.15f, .Ki = 0.00000001f, .Kd = 0.006f,
+    .Kp = 1.45f, .Ki = 0.000001f, .Kd = 0.006f,
     .OutMax = 0.5f, .OutMin = -0.5f
 };
 PID_t Lock_Pos_Y_Pid = {
-    .Kp = 1.26f, .Ki = 0.0000001f, .Kd = 0.008f,
+    .Kp = 1.50f, .Ki = 0.000001f, .Kd = 0.008f,
     .OutMax = 0.5f, .OutMin = -0.5f
 };
 
@@ -378,6 +379,7 @@ void move_position(void)
         Cmd_V_X = (P_Vel < Sqrt_Vel) ? P_Vel : Sqrt_Vel;
 
         if (Cmd_V_X > px->max_vel) Cmd_V_X = px->max_vel;
+        if (Cmd_V_X < px->min_vel) Cmd_V_X = px->min_vel;        // 最低速度地板: 防末端龟速
         if (Err_X < 0.0f) Cmd_V_X = -Cmd_V_X;
     }
     float Target_V_X_Prev = Target_V_X;     // 加速度检测用
@@ -408,6 +410,7 @@ void move_position(void)
         Cmd_V_Y = (P_Vel < Sqrt_Vel) ? P_Vel : Sqrt_Vel;
 
         if (Cmd_V_Y > py->max_vel) Cmd_V_Y = py->max_vel;
+        if (Cmd_V_Y < py->min_vel) Cmd_V_Y = py->min_vel;        // 最低速度地板: 防末端龟速
         if (Err_Y < 0.0f) Cmd_V_Y = -Cmd_V_Y;
     }
     if (Max_Acc_Dv_Y <= 0.0f && Max_Dec_Dv_Y <= 0.0f) {
