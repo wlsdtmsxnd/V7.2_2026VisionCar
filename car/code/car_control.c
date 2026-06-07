@@ -43,7 +43,7 @@ float Encoder_Pos_Y = 0.0f;
 // ---- 初始位姿 (car_pose_init 使用) ----
 float Car_Start_X   = 0.5f;             // 初始 X 坐标 (m)
 float Car_Start_Y   = 1.1f;             // 初始 Y 坐标 (m)
-float Car_Start_Yaw = 0.0f;           // 初始偏航角 (度)
+float Car_Start_Yaw = 270.0f;           // 初始偏航角 (度)
 
 // ---- 实时位置 ----
 float Active_Pos_X = 0.0f;
@@ -592,6 +592,112 @@ void execute_global_path(void)
     {
         Nav_Curr_Waypoint = 0;
         action_state = 1;
+    }
+}
+
+// ==========================================
+// 函数名称：car_control_main_task
+// 函数功能：任务流程状态机 (主循环中调用, 非中断上下文)
+//           IDLE → WAIT_MAP → PLAN_PATH → EXEC_PATH → FINISHED
+//           WAIT_MAP: 等待摄像头传回地图 (art_uart.c)
+//           PLAN_PATH: A*路径规划 (move_strategy.c)
+//           EXEC_PATH: 路点执行 (move_state_machine, PIT中断驱动)
+// 调用周期：主循环 while(1) 每次循环调用
+// ==========================================
+void car_control_main_task(void)
+{
+    // ---- Run=0 时复位到 IDLE ----
+    if (!Run)
+    {
+        if (car_flow_state != CAR_FLOW_IDLE)
+        {
+            car_flow_state = CAR_FLOW_IDLE;
+            car_error_code = CAR_ERROR_NONE;
+        }
+        return;
+    }
+
+    // ---- Run=1 时按状态机推进 ----
+    switch (car_flow_state)
+    {
+        case CAR_FLOW_IDLE:
+            // 启动流程: 先请求地图
+            car_flow_state = CAR_FLOW_WAIT_MAP;
+            car_error_code = CAR_ERROR_NONE;
+            vision_uart_request_map();          // 发送 '%' 给摄像头
+            break;
+
+        case CAR_FLOW_WAIT_MAP:
+            // 检查地图是否接收完成
+            if (vision_uart_consume_map_ready())
+            {
+                car_flow_state = CAR_FLOW_PLAN_PATH;
+            }
+            else if (vision_uart_is_map_failed())
+            {
+                car_flow_state = CAR_FLOW_ERROR;
+                car_error_code = CAR_ERROR_MAP_TIMEOUT;
+                Run = 0;
+            }
+            // map_request_poll_task() 在主循环中并行轮询重试
+            break;
+
+        case CAR_FLOW_PLAN_PATH:
+        {
+            uint8 start_row, start_col, end_row, end_col;
+
+            // 在地图中查找起点 '@' 和终点 '.'
+            if (!map_find_symbol('@', &start_row, &start_col))
+            {
+                car_flow_state = CAR_FLOW_ERROR;
+                car_error_code = CAR_ERROR_NO_START;
+                Run = 0;
+                break;
+            }
+            if (!map_find_symbol('.', &end_row, &end_col))
+            {
+                car_flow_state = CAR_FLOW_ERROR;
+                car_error_code = CAR_ERROR_NO_TARGET;
+                Run = 0;
+                break;
+            }
+
+            // A* 路径规划 (智能模式: 对比自由/正交两种方案)
+            if (plan_navigation_on_global_map(start_row, start_col,
+                                              end_row, end_col,
+                                              NAV_PLAN_SMART))
+            {
+                car_flow_state = CAR_FLOW_EXEC_PATH;
+                execute_global_path();          // 启动路点执行
+            }
+            else
+            {
+                car_flow_state = CAR_FLOW_ERROR;
+                car_error_code = CAR_ERROR_PLAN_FAILED;
+                Run = 0;
+            }
+            break;
+        }
+
+        case CAR_FLOW_EXEC_PATH:
+            // 检测所有路点是否执行完毕
+            if (Nav_Curr_Waypoint >= Global_Nav_Path.count
+                && action_state == 0)
+            {
+                car_flow_state = CAR_FLOW_FINISHED;
+                Run = 0;
+                beep_count = 2;                 // 完成提示: 蜂鸣2声
+            }
+            break;
+
+        case CAR_FLOW_FINISHED:
+        case CAR_FLOW_ERROR:
+            // 停留在此状态, 等待 Run=0 后回到 IDLE (函数开头处理)
+            break;
+
+        default:
+            car_flow_state = CAR_FLOW_IDLE;
+            break;
     }
 }
 

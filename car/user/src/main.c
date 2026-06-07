@@ -136,11 +136,10 @@ void key_execute(void)
         move_to_position(Target_Pos_X, Target_Pos_Y);  // 重置段/查LUT/触发moving_position
     }
 
-    // ---- KEY_4: 发车 (置位 + 启动路点执行) ----
+    // ---- KEY_4: 发车 (置位 — 任务流程由 car_control_main_task 自动推进) ----
     if (key_short_pressed(KEY_4))
     {
         Run = 1;
-        execute_global_path();   // 启动路点状态机 (action_state=1)
     }
 
     key_clear_all_state();     // 消费本次按键状态，防止重复触发
@@ -161,7 +160,8 @@ static uint8 key_scan_is_allowed(void)
         return 1;
     }
 
-    if (car_flow_state == CAR_FLOW_EXEC_PATH ||
+    // Run=1: 仅在 IDLE 态允许按键 (WAIT_MAP/PLAN_PATH/EXEC_PATH 期间禁止)
+    if (car_flow_state != CAR_FLOW_IDLE ||
         action_state != 0 ||
         position_ring_mode != 0)
     {
@@ -362,7 +362,7 @@ int main(void)
 
     car_pose_init(Car_Start_X, Car_Start_Y, Car_Start_Yaw);     // 初始位姿: 全局(0.1,1.1)m,
     waypoint_clear();
-    waypoint_add(2.7f, 1.1f, -1.0f);
+    // 路点由 car_control_main_task() 在 PLAN_PATH 阶段通过 A* 规划自动生成
     // ---- 第3阶段: 中断配置 ----
     // 优先级: PIT(0) > 摄像头UART(1) > 无线UART(2)
     interrupt_set_priority(PIT_IRQn, 0);         // 1ms PIT — 最高优先级
@@ -378,6 +378,8 @@ int main(void)
     // ---- 第4阶段: 主循环 (无限循环) ----
     while(1)
     {
+        map_request_poll_task();          // 地图请求轮询 (WAIT_MAP 期间)
+        car_control_main_task();          // 任务流程状态机
         key_task();                       // 按键扫描与响应
         beep_run();                       // 蜂鸣器状态机
         ips200_show();                    // IPS200 调试显示刷新

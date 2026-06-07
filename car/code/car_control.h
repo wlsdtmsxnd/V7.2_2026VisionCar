@@ -75,6 +75,7 @@ void vision_hold_position(void);
 void move_to_position(float x, float y);
 void rotate_to_angle(float angle);
 void execute_global_path(void);
+void car_control_main_task(void);
 void waypoint_clear(void);
 void waypoint_add(float x, float y, float yaw);
 void move_state_machine(void);
