@@ -67,11 +67,15 @@ extern uint8 angle_ring_mode;
 extern uint8 action_state;
 extern uint8 Nav_Curr_Waypoint;
 
+// 视觉快照融合
+extern uint8 Vision_Trim_Enable;
+extern uint8 vision_snapshot_cooldown;
+extern uint8 vision_snapshot_count;
+
 extern volatile uint8 car_flow_state;
 extern volatile uint8 car_error_code;
 
 void car_pose_init(float init_x_meter, float init_y_meter, float init_yaw_deg);
-void vision_hold_position(void);
 void move_to_position(float x, float y);
 void rotate_to_angle(float angle);
 void execute_global_path(void);

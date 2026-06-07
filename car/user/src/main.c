@@ -120,12 +120,16 @@ void key_execute(void)
         display_set_page(Page + 1);
     }
 
-    // ---- KEY_2: Target_Pos_X 调节 → move_to_position (步长 0.2m, 0~3.0m) ----
-    if (key_short_pressed(KEY_2) && (Page == DISPLAY_PAGE_STATUS || Page == DISPLAY_PAGE_MAP))
+    // ---- KEY_2: Page1=Target_Pos_X调节 / Page2=视觉快照使能切换 ----
+    if (key_short_pressed(KEY_2) && Page == DISPLAY_PAGE_STATUS)
     {
         Target_Pos_X += 0.2f;
         if (Target_Pos_X > 3.0f) Target_Pos_X = 0.0f;
         move_to_position(Target_Pos_X, Target_Pos_Y);  // 重置段/查LUT/触发moving_position
+    }
+    if (key_short_pressed(KEY_2) && Page == DISPLAY_PAGE_MAP)
+    {
+        Vision_Trim_Enable = !Vision_Trim_Enable;  // 视觉快照使能切换
     }
 
     // ---- KEY_3: Target_Pos_Y 调节 → move_to_position (步长 0.2m, 0~3.0m) ----

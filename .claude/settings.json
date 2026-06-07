@@ -1,7 +1,8 @@
 {
   "permissions": {
     "allow": [
-      "WebFetch(domain:www.buildfastwithai.com)"
+      "WebFetch(domain:www.buildfastwithai.com)",
+      "PowerShell($lines = Get-Content \"c:\\\\Users\\\\Wait\\\\Desktop\\\\VisionCar2026test\\\\debug_V7\\\\V7.2_befort_control\\\\car\\\\code\\\\car_control.c\" -Encoding UTF8; $line = $lines[129]; Write-Host \"Line 130 first char: 0x{0:X2} '{1}'\" -f [int]$line[0], $line[0]; Write-Host \"Line 130: $line\")"
     ]
   }
 }

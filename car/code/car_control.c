@@ -18,6 +18,9 @@
 #define ODOM_EFFICIENCY_X    0.95f    // 里程计效率补偿 X (横移)----//实测远了就改大
 #define ODOM_EFFICIENCY_Y    0.98f    // 里程计效率补偿 Y (纵移)
 
+// ---- 视觉快照融合参数 ----
+#define VISION_COOLDOWN_MAX  5   // 快照间隔: 两次快照之间至少5个路点
+
 // ---- 四个轮子的目标编码器值 ----
 float Target_Encoder[4] = {0};
 
@@ -122,6 +125,11 @@ uint8 position_ring_mode = 0;     // 0：锁定位置环    1：移动位置环
 
 uint8 action_state = 0;           // 路点状态机状态号 (0~4)
 uint8 Nav_Curr_Waypoint = 0;      // 当前路点索引
+
+// ---- 视觉快照融合状态 ----
+uint8 Vision_Trim_Enable = 1;       // 视觉快照使能 (KEY_2切换, 默认开启)
+uint8 vision_snapshot_cooldown = 0; // 快照冷却计数 (>0=冷却中, 0=允许快照)
+uint8 vision_snapshot_count = 0;    // 快照生效次数 (调试用)
 
 // ==========================================
 // 函数名称：xy_speed_to_encoder
@@ -330,6 +338,32 @@ void encoder_lock_position(void) {
 
 
 // =======================================================================
+// 🔴🔴🔴 视觉快照矫正 — 定期覆盖编码器基点 🔴🔴🔴
+// =======================================================================
+
+// ==========================================
+// 函数名称：vision_snapshot_correct
+// 函数功能：视觉快照矫正 — 用视觉绝对坐标覆盖编码器累计值
+//           消除编码器长距离累积漂移
+//           无PID，无车体移动，仅数据覆盖
+// 调用时机：路点完全完成后，冷却计数归零时 (每 N 路点一次)
+// 说明：car_pose_init 已覆盖 Segment_Start/Active_Pos/Encoder_Pos/
+//       Target_Pos/Encoder_Lock_Pos。下一个 move_to_position()
+//       会以矫正后的 Active_Pos 为新段起点，矫正自然继承。
+// ==========================================
+static void vision_snapshot_correct(void) {
+    if (Vision_Last_Update_Time == 0) return;
+
+    float vis_x, vis_y;
+    map_px_to_meter(Vision_Pos_X, Vision_Pos_Y, &vis_x, &vis_y);
+    car_pose_init(vis_x, vis_y, IMU_Yaw_360);
+
+    vision_snapshot_cooldown = VISION_COOLDOWN_MAX;
+    vision_snapshot_count++;
+}
+
+
+// =======================================================================
 // 动态位置控制（坐标点到点移动，带轨迹规划）
 // =======================================================================
 void move_position(void)
@@ -462,7 +496,6 @@ void move_position(void)
     if (fabsf(Real_Err_X) <= GRID_TOLERANCE && fabsf(Real_Err_Y) <= GRID_TOLERANCE)
     {
         if (position_ring_mode == 1) {
-            beep_count = 1;                  // 动态→静态 切换蜂鸣
             position_ring_mode = 0;          // 切回静态锁位 (encoder_lock_position 接管)
         }
         Encoder_Lock_Pos_X = Target_Pos_X;
@@ -727,19 +760,23 @@ void move_state_machine(void)
         case 2: // WAIT_MOVE — 等平移完成
             if (move_finish_flag)
             {
-                // 蜂鸣: 每个路点到点1声
-                beep_count = 1;
-
                 // 检查是否需要旋转
                 float yaw = Global_Nav_Path.points[Nav_Curr_Waypoint].target_yaw;
                 if (yaw >= 0.0f && fabsf(angle_diff(yaw, IMU_Yaw_360)) > ANGLE_TOLERANCE)
                 {
-                    action_state = 3; // 进入旋转
+                    action_state = 3; // 进入旋转 (路点未完成, 快照在case4处理)
                 }
                 else
                 {
+                    // === 路点完全完成 (平移完成 + 无需旋转) ===
+                    if (vision_snapshot_cooldown > 0) {
+                        vision_snapshot_cooldown--;
+                    } else if (Vision_Trim_Enable && Vision_Last_Update_Time > 0) {
+                        beep_count = 1;               // 一声: 快照矫正
+                        vision_snapshot_correct();    // 视觉绝对坐标覆盖编码器
+                    }
                     Nav_Curr_Waypoint++;
-                    action_state = 1; // 跳过旋转, 直接下一点
+                    action_state = 1; // 下一路点
                 }
             }
             break;
@@ -755,6 +792,13 @@ void move_state_machine(void)
         case 4: // WAIT_ROTATE — 等旋转完成
             if (rotate_finish_flag)
             {
+                // === 路点完全完成 (平移+旋转) ===
+                if (vision_snapshot_cooldown > 0) {
+                    vision_snapshot_cooldown--;
+                } else if (Vision_Trim_Enable && Vision_Last_Update_Time > 0) {
+                    beep_count = 1;               // 一声: 快照矫正
+                    vision_snapshot_correct();    // 视觉绝对坐标覆盖编码器
+                }
                 Nav_Curr_Waypoint++;
                 action_state = 1; // 下一个路点
             }
@@ -815,9 +859,12 @@ void system_1ms_interrupt_scheduler(void)
         // 🔴 编码器里程计 → Active_Pos 同步 (必须在位置控制之前)
         encoder_update_active_position();
 		
-        // ---- 双位置环：动态移动 / 静态锁位 ----
-        if (position_ring_mode == 1) move_position();                 // 动态移动 (梯形速度曲线)
-        else						 encoder_lock_position();           // 静态锁位 (编码器PID)
+        // ---- 位置环 (二选一: 动态 > 静态) ----
+        if (position_ring_mode == 1) {
+            move_position();                     // 动态移动 (梯形速度曲线)
+        } else {
+            encoder_lock_position();             // 编码器静态锁位
+        }
            
         xy_speed_to_encoder(Target_V_X, Target_V_Y); // 车身速度 → 轮速分解
 
