@@ -25,6 +25,7 @@ extern volatile uint8 vision_map_ready;          // 地图接收完成标志
 extern volatile uint8 vision_map_failed;         // 地图接收失败标志
 extern volatile uint8 vision_pos_ready;          // 位置接收完成标志
 extern volatile uint8 vision_map_retry_count;    // 地图重试次数
+extern volatile uint8 retry_count;               // 全局重试总计数
 
 // ==========================================
 // 地图接收统计计数器 (用于诊断与显示)
@@ -39,6 +40,13 @@ extern volatile uint32 vision_map_last_rx_time;      // 最后一帧地图时间
 extern volatile uint16 vision_uart1_rx_byte_count;   // UART1 总接收字节数
 extern volatile uint16 vision_uart1_map_request_count; // 地图请求次数
 extern volatile uint16 vision_uart1_pos_request_count; // 位置请求次数
+
+// ==========================================
+// 地图空洞标记与计数
+// ==========================================
+extern volatile uint8 map_hole[MAP_ROWS][MAP_COLS];  // 空洞标记矩阵 (1=该格为 '?')
+extern volatile uint16 hole_count;                   // 当前帧空洞数 (本帧 '?' 数量)
+extern volatile uint16 persistent_hole_count;        // 累积未填充格子数 (跨帧持久, 0=全部填充完毕)
 
 // ==========================================
 // 位置接收统计计数器
@@ -56,21 +64,27 @@ extern volatile uint32 vision_pos_last_rx_time;       // 最后位置接收时�
 // ==========================================
 // 视觉定位数据 (全局可读)
 // ==========================================
-extern volatile uint16 Vision_Pos_X;           // 视觉位置 X (像素)
-extern volatile uint16 Vision_Pos_Y;           // 视觉位置 Y (像素)
-extern volatile uint16 Vision_Raw_Pos_X;       // 视觉原始位置 X (未经滤波)
-extern volatile uint16 Vision_Raw_Pos_Y;       // 视觉原始位置 Y (未经滤波)
+extern volatile uint16 Vision_Pos_X;            // 视觉位置 X (像素)
+extern volatile uint16 Vision_Pos_Y;            // 视觉位置 Y (像素)
+extern volatile uint16 Vision_Raw_Pos_X;        // 视觉原始位置 X (未经滤波)
+extern volatile uint16 Vision_Raw_Pos_Y;        // 视觉原始位置 Y (未经滤波)
 extern volatile uint32 Vision_Last_Update_Time; // 最后视觉更新时间戳
+
+// ==========================================
+// UART4 透传与解析数据
+// ==========================================
+extern volatile uint8  uart4_received_number;    // UART4 解析出的有效数字 (0xFF=无数据)
+extern volatile uint8  uart4_last_byte;          // 最后收到的原始字节
+extern volatile uint8  uart4_last_number;        // 最后一次成功解析的数字
+extern volatile uint16 uart4_rx_byte_count;      // UART4 总接收字节数
+extern volatile uint16 uart4_valid_frame_count;  // 成功解析 $数字! 的次数
+extern volatile uint16 uart4_bad_frame_count;    // 协议错误次数
+extern volatile uint32 uart4_last_rx_time;       // 最后收到 UART4 字节的时间戳
 
 // ==========================================
 // 蜂鸣器触发标志
 // ==========================================
 extern volatile uint8 buzzer_flag;
-
-// ==========================================
-// 地图空洞标记 (未知格子记录)
-// ==========================================
-extern volatile uint8 map_hole[MAP_ROWS][MAP_COLS];
 
 // ==========================================
 // 串口 API 接口

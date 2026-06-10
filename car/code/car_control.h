@@ -14,12 +14,15 @@
 #define VISION_ROT_Y(px, py)  (py)
 
 typedef enum {
-    CAR_FLOW_IDLE       = 0,
-    CAR_FLOW_WAIT_MAP   = 1,
-    CAR_FLOW_PLAN_PATH  = 2,
-    CAR_FLOW_EXEC_PATH  = 3,
-    CAR_FLOW_FINISHED   = 4,
-    CAR_FLOW_ERROR      = 5
+    CAR_FLOW_IDLE        = 0,
+    CAR_FLOW_WAIT_MAP    = 1,
+    // 🔴🔴🔴 两阶段推箱子流程: 侦察 → 配对 → 推送
+    CAR_FLOW_PLAN_SCOUT  = 2,  // 规划侦察路径
+    CAR_FLOW_EXEC_SCOUT  = 3,  // 执行侦察 (移动+旋转+UART4识别)
+    CAR_FLOW_PLAN_PUSH   = 4,  // 根据侦察结果规划推箱子
+    CAR_FLOW_EXEC_PUSH   = 5,  // 执行推箱子
+    CAR_FLOW_FINISHED    = 6,
+    CAR_FLOW_ERROR       = 7
 } CarFlowState_t;
 
 typedef enum {
@@ -74,6 +77,18 @@ extern uint8 vision_snapshot_count;
 
 extern volatile uint8 car_flow_state;
 extern volatile uint8 car_error_code;
+
+// ---- 侦察执行状态 (EXEC_SCOUT 阶段) ----
+extern uint8  scout_active;            // 1=侦察阶段激活
+extern uint8  scout_wait_scan;         // 1=等待 UART4 识别
+extern uint8  scout_current_idx;       // 当前侦察点索引
+extern uint8  scout_item_count;        // 侦察点总数
+extern uint16 scout_scan_timeout;      // UART4 识别超时计数 (20ms 周期)
+extern uint8  scout_uart4_voted_raw;   // UART4 投票结果 (0xFF=无结果)
+extern ScoutItem_t scout_items[32];    // 侦察元数据 (含识别结果)
+
+// ---- 旋转控制 ----
+extern float Rotation_Angle;           // 目标旋转角度 (rotate_to_angle 设置)
 
 void car_pose_init(float init_x_meter, float init_y_meter, float init_yaw_deg);
 void move_to_position(float x, float y);

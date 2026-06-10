@@ -19,7 +19,7 @@
 #define ODOM_EFFICIENCY_Y    0.98f    // 里程计效率补偿 Y (纵移)
 
 // ---- 视觉快照融合参数 ----
-#define VISION_COOLDOWN_MAX  5   // 快照间隔: 两次快照之间至少5个路点
+#define VISION_COOLDOWN_MAX  0   // 快照间隔: 两次快照之间4个路点
 
 // ---- 四个轮子的目标编码器值 ----
 float Target_Encoder[4] = {0};
@@ -45,7 +45,7 @@ float Encoder_Pos_Y = 0.0f;
 
 // ---- 初始位姿 (car_pose_init 使用) ----
 float Car_Start_X   = 0.5f;             // 初始 X 坐标 (m)
-float Car_Start_Y   = 1.1f;             // 初始 Y 坐标 (m)
+float Car_Start_Y   = 1.3f;             // 初始 Y 坐标 (m)
 float Car_Start_Yaw = 270.0f;           // 初始偏航角 (度)
 
 // ---- 实时位置 ----
@@ -82,28 +82,27 @@ typedef struct {
     float max_acc;     // 最大加速度 (m/s²)
     float max_dec;     // 最大减速度 (m/s²)
     float near_kp;     // P增益: V_cmd = kp*err, 与刹车曲线sqrt(2*a*err)取min
-    float min_vel;     // 最低速度地板 (m/s): 防止末端龟速爬行, 刹车曲线下限
     float predict_dt;  // 机械延迟预判时间 (s)
 } Grid_Step_Param_t;
 
 Grid_Step_Param_t Step_Param_X[6] = {
-    // max_vel, max_acc, max_dec, near_kp, min_vel, predict_dt
-    {0.40f, 2.0f, 2.0f, 0.5f, 0.00f, 0.10f}, // [0] 默认 (steps=0: 无该轴移动, 但参数不可为0!)
-    {0.40f, 3.8f, 1.7f, 1.0f, 0.10f, 0.00f}, // [1] 走1格 (短距→低速防超调)
-    {0.40f, 3.2f, 1.5f, 1.5f, 0.10f, 0.10f}, // [2]
-    {0.40f, 3.2f, 1.5f, 1.5f, 0.10f, 0.10f}, // [3]
-    {0.40f, 3.2f, 1.5f, 1.5f, 0.10f, 0.10f}, // [4]
-    {0.40f, 3.2f, 1.5f, 1.5f, 0.10f, 0.12f}  // [5] 走5格及以上 (长距→高速)
+    // max_vel, max_acc, max_dec, near_kp, predict_dt
+    {0.40f, 3.0f, 3.0f, 1.5f, 0.10f}, // [0] 默认 (steps=0: 无该轴移动, 但参数不可为0!)
+    {0.40f, 3.8f, 1.7f, 1.0f, 0.00f}, // [1] 走1格 (短距→低速防超调)
+    {0.40f, 3.2f, 1.5f, 1.5f, 0.10f}, // [2]
+    {0.40f, 3.0f, 1.5f, 1.5f, 0.10f}, // [3]
+    {0.40f, 3.0f, 1.5f, 1.5f, 0.10f}, // [4]
+    {0.40f, 1.5f, 1.5f, 1.5f, 0.10f}  // [5] 走5格及以上 (长距→高速)
 };
 
 Grid_Step_Param_t Step_Param_Y[6] = {
-    // max_vel, max_acc, max_dec, near_kp, min_vel, predict_dt
-    {0.40f, 2.0f, 2.0f, 0.3f, 0.00f, 0.00f}, // [0] 默认 (steps=0: 无该轴移动, 但参数不可为0!)
-    {0.40f, 2.5f, 2.5f, 4.0f, 0.06f, 0.00f}, // [1] 走1格
-    {0.80f, 1.4f, 1.4f, 5.1f, 0.06f, 0.15f}, // [2]
-    {0.50f, 2.0f, 2.5f, 4.0f, 0.06f, 0.10f}, // [3]
-    {1.20f, 2.0f, 2.0f, 1.1f, 0.06f, 0.10f}, // [4]
-    {0.80f, 1.4f, 0.5f, 1.3f, 0.06f, 0.10f}  // [5] 走5格及以上
+    // max_vel, max_acc, max_dec, near_kp, predict_dt
+    {1.20f, 2.0f, 2.0f, 1.1f, 0.13f}, // [0] 默认 (steps=0: 无该轴移动, 但参数不可为0!)
+    {1.20f, 3.6f, 3.6f, 1.1f, 0.00f}, // [1] 走1格
+    {1.20f, 3.0f, 3.0f, 1.1f, 0.13f}, // [2]
+    {1.20f, 2.8f, 2.8f, 1.1f, 0.13f}, // [3]
+    {1.20f, 2.0f, 2.0f, 1.1f, 0.13f}, // [4]
+    {1.20f, 2.0f, 2.0f, 1.1f, 0.13f}  // [5] 走5格及以上
 };
 
 // ---- 外部变量声明 ----
@@ -130,6 +129,142 @@ uint8 Nav_Curr_Waypoint = 0;      // 当前路点索引
 uint8 Vision_Trim_Enable = 1;       // 视觉快照使能 (KEY_2切换, 默认开启)
 uint8 vision_snapshot_cooldown = 0; // 快照冷却计数 (>0=冷却中, 0=允许快照)
 uint8 vision_snapshot_count = 0;    // 快照生效次数 (调试用)
+
+// ---- 侦察执行状态 (EXEC_SCOUT 阶段) ----
+uint8 scout_active = 0;              // 1=侦察阶段激活
+uint8 scout_wait_scan = 0;          // 1=等待 UART4 识别
+uint8 scout_current_idx = 0;        // 当前侦察点索引
+uint8 scout_item_count = 0;         // 侦察点总数
+ScoutItem_t scout_items[32];        // 侦察元数据 (含 UART4 识别结果)
+
+// ---- UART4 识别超时计数 (20ms 周期) ----
+#define SCOUT_SCAN_TIMEOUT 150      // 3秒超时 (150 × 20ms)
+uint16 scout_scan_timeout = 0;
+
+// ==========================================
+// 🔴 UART4 投票容器 — 多帧投票排除单帧误识别
+// ==========================================
+#define UART4_SCAN_BUF_LEN     8
+#define UART4_VOTE_NO_RESULT   0xFF
+#define UART4_VOTE_MAX_VALUE   19
+
+static uint8 scout_uart4_buf[UART4_SCAN_BUF_LEN];
+static uint8 scout_uart4_buf_count = 0;
+uint8 scout_uart4_voted_raw = 0xFF;  // 全局可见 (Page1 显示)
+
+// ---- 投票: 找出现次数 > 1 且超过 2/3 多数的值 ----
+static uint8 findDominantUart4Number(uint8 *arr, uint8 length)
+{
+    uint8 counts[UART4_VOTE_MAX_VALUE + 1] = {0};
+    uint8 valid_count = 0;
+    uint8 best_value = UART4_VOTE_NO_RESULT;
+    uint8 best_count = 0;
+
+    if (arr == NULL || length == 0) return UART4_VOTE_NO_RESULT;
+
+    for (uint8 i = 0; i < length; i++) {
+        uint8 v = arr[i];
+        if (v <= UART4_VOTE_MAX_VALUE) {
+            counts[v]++;
+            valid_count++;
+        }
+    }
+
+    if (valid_count == 0) return UART4_VOTE_NO_RESULT;
+
+    for (uint8 v = 0; v <= UART4_VOTE_MAX_VALUE; v++) {
+        if (counts[v] > best_count) {
+            best_count = counts[v];
+            best_value = v;
+        }
+    }
+
+    // 需要: ①至少2票 ②超过2/3多数
+    if (best_count > 1 && ((uint16)best_count * 3 > (uint16)valid_count * 2)) {
+        return best_value;
+    }
+
+    return UART4_VOTE_NO_RESULT;
+}
+
+// ---- 清空投票缓冲区 ----
+static void scout_uart4_vote_reset(void)
+{
+    memset(scout_uart4_buf, 0xFF, sizeof(scout_uart4_buf));
+    scout_uart4_buf_count = 0;
+    scout_uart4_voted_raw = 0xFF;
+}
+
+// ---- 向投票缓冲区追加一个值 (0~19) ----
+static void scout_uart4_vote_push(uint8 raw)
+{
+    if (raw > UART4_VOTE_MAX_VALUE) return;  // 20/21 不进投票
+
+    if (scout_uart4_buf_count < UART4_SCAN_BUF_LEN) {
+        scout_uart4_buf[scout_uart4_buf_count++] = raw;
+    } else {
+        // 环形: 丢弃最旧的, 追加最新的
+        for (uint8 i = 1; i < UART4_SCAN_BUF_LEN; i++) {
+            scout_uart4_buf[i - 1] = scout_uart4_buf[i];
+        }
+        scout_uart4_buf[UART4_SCAN_BUF_LEN - 1] = raw;
+    }
+}
+
+// ==========================================
+// 函数名称：scout_scan_poll
+// 函数功能：侦察扫描轮询 — 多帧投票 + 超时保护
+//           🔴 收集 UART4 帧→投票→仅稳定多数通过后才配对
+//           在 move_state_machine 之后调用
+// 调用周期：每 20ms (system_1ms_interrupt_scheduler 末尾)
+// ==========================================
+static void scout_scan_poll(void) {
+    if (!scout_wait_scan) return;
+    if (scout_current_idx >= scout_item_count) {
+        scout_wait_scan = 0;
+        return;
+    }
+
+    // 检查 UART4 数据 → 投入投票容器
+    if (uart4_received_number != 0xFF) {
+        uint8 raw = uart4_received_number;
+        uart4_received_number = 0xFF;
+
+        scout_uart4_vote_push(raw);
+
+        // 投票: 找稳定多数
+        uint8 voted = findDominantUart4Number(scout_uart4_buf, scout_uart4_buf_count);
+        scout_uart4_voted_raw = voted;
+
+        if (voted != UART4_VOTE_NO_RESULT) {
+            // 🔴 投票出结果 → 用 scout_accept_number 校验类型
+            uint8 id;
+            if (scout_accept_number(voted, scout_items[scout_current_idx].is_box, &id)) {
+                scout_items[scout_current_idx].id = id;
+                scout_items[scout_current_idx].valid = 1;
+
+                scout_wait_scan = 0;
+                scout_scan_timeout = 0;
+                scout_current_idx++;
+                Nav_Curr_Waypoint++;
+                action_state = 1;
+            }
+            // 🔴 类型不匹配 (看目标投出12, 或看箱子投出3)
+            //    不前进, 继续等待 — 超时保护兜底
+        }
+        return;
+    }
+
+    // 超时保护: 3秒无数据 → 跳过当前侦察点
+    scout_scan_timeout++;
+    if (scout_scan_timeout >= SCOUT_SCAN_TIMEOUT) {
+        scout_wait_scan = 0;
+        scout_scan_timeout = 0;
+        scout_current_idx++;
+        Nav_Curr_Waypoint++;
+        action_state = 1;  // 超时跳过, 继续下一个
+    }
+}
 
 // ==========================================
 // 函数名称：xy_speed_to_encoder
@@ -281,11 +416,11 @@ void encoder_to_speed(void) {
 // 静态锁位PID（X/Y独立参数）
 // =======================================================================
 PID_t Lock_Pos_X_Pid = {
-    .Kp = 1.45f, .Ki = 0.000001f, .Kd = 0.006f,
+    .Kp = 1.15f, .Ki = 0.00000001f, .Kd = 0.006f,
     .OutMax = 0.5f, .OutMin = -0.5f
 };
 PID_t Lock_Pos_Y_Pid = {
-    .Kp = 1.50f, .Ki = 0.000001f, .Kd = 0.008f,
+    .Kp = 1.26f, .Ki = 0.0000001f, .Kd = 0.008f,
     .OutMax = 0.5f, .OutMin = -0.5f
 };
 
@@ -345,18 +480,30 @@ void encoder_lock_position(void) {
 // 函数名称：vision_snapshot_correct
 // 函数功能：视觉快照矫正 — 用视觉绝对坐标覆盖编码器累计值
 //           消除编码器长距离累积漂移
+//           🔴 只校正 X/Y 位置，不触碰角度相关状态
+//              (IMU_Yaw_Total / IMU_Yaw_360 / Lock_Yaw_Angle 保持不变)
 //           无PID，无车体移动，仅数据覆盖
 // 调用时机：路点完全完成后，冷却计数归零时 (每 N 路点一次)
-// 说明：car_pose_init 已覆盖 Segment_Start/Active_Pos/Encoder_Pos/
-//       Target_Pos/Encoder_Lock_Pos。下一个 move_to_position()
-//       会以矫正后的 Active_Pos 为新段起点，矫正自然继承。
+// 说明：下一个 move_to_position() 会以矫正后的 Active_Pos 为新段起点，
+//       矫正自然继承。
 // ==========================================
 static void vision_snapshot_correct(void) {
     if (Vision_Last_Update_Time == 0) return;
 
     float vis_x, vis_y;
     map_px_to_meter(Vision_Pos_X, Vision_Pos_Y, &vis_x, &vis_y);
-    car_pose_init(vis_x, vis_y, IMU_Yaw_360);
+
+    // 🔴 仅校正位置基点，角度状态不动
+    Segment_Start_X = vis_x;
+    Segment_Start_Y = vis_y;
+    Active_Pos_X    = vis_x;
+    Active_Pos_Y    = vis_y;
+    Encoder_Pos_X   = 0.0f;
+    Encoder_Pos_Y   = 0.0f;
+
+    // 锁位目标同步到矫正后的位置 (encoder_lock_position 参考基准)
+    Encoder_Lock_Pos_X = vis_x;
+    Encoder_Lock_Pos_Y = vis_y;
 
     vision_snapshot_cooldown = VISION_COOLDOWN_MAX;
     vision_snapshot_count++;
@@ -377,8 +524,8 @@ void move_position(void)
     float seg_dy = Target_Pos_Y - Segment_Start_Y;
     float body_dx = seg_dx * cos_y + seg_dy * sin_y;  // 车身X移动距离
     float body_dy = seg_dx * sin_y - seg_dy * cos_y;  // 车身Y移动距离
-    uint8 steps_x = (uint8)(fabsf(body_dx) / 0.2f); if (steps_x > 5) steps_x = 5;
-    uint8 steps_y = (uint8)(fabsf(body_dy) / 0.2f); if (steps_y > 5) steps_y = 5;
+    uint8 steps_x = (uint8)(fabsf(body_dx) / 0.2f + 0.5f); if (steps_x > 5) steps_x = 5;
+    uint8 steps_y = (uint8)(fabsf(body_dy) / 0.2f + 0.5f); if (steps_y > 5) steps_y = 5;
     Grid_Step_Param_t *px = &Step_Param_X[steps_x];
     Grid_Step_Param_t *py = &Step_Param_Y[steps_y];
 
@@ -413,7 +560,6 @@ void move_position(void)
         Cmd_V_X = (P_Vel < Sqrt_Vel) ? P_Vel : Sqrt_Vel;
 
         if (Cmd_V_X > px->max_vel) Cmd_V_X = px->max_vel;
-        if (Cmd_V_X < px->min_vel) Cmd_V_X = px->min_vel;        // 最低速度地板: 防末端龟速
         if (Err_X < 0.0f) Cmd_V_X = -Cmd_V_X;
     }
     float Target_V_X_Prev = Target_V_X;     // 加速度检测用
@@ -444,7 +590,6 @@ void move_position(void)
         Cmd_V_Y = (P_Vel < Sqrt_Vel) ? P_Vel : Sqrt_Vel;
 
         if (Cmd_V_Y > py->max_vel) Cmd_V_Y = py->max_vel;
-        if (Cmd_V_Y < py->min_vel) Cmd_V_Y = py->min_vel;        // 最低速度地板: 防末端龟速
         if (Err_Y < 0.0f) Cmd_V_Y = -Cmd_V_Y;
     }
     if (Max_Acc_Dv_Y <= 0.0f && Max_Dec_Dv_Y <= 0.0f) {
@@ -631,10 +776,12 @@ void execute_global_path(void)
 // ==========================================
 // 函数名称：car_control_main_task
 // 函数功能：任务流程状态机 (主循环中调用, 非中断上下文)
-//           IDLE → WAIT_MAP → PLAN_PATH → EXEC_PATH → FINISHED
-//           WAIT_MAP: 等待摄像头传回地图 (art_uart.c)
-//           PLAN_PATH: A*路径规划 (move_strategy.c)
-//           EXEC_PATH: 路点执行 (move_state_machine, PIT中断驱动)
+//           🔴 两阶段推箱子流程:
+//           IDLE → WAIT_MAP → PLAN_SCOUT → EXEC_SCOUT → PLAN_PUSH → EXEC_PUSH → FINISHED
+//           PLAN_SCOUT: 仅规划侦察路径 (plan_scout_path)
+//           EXEC_SCOUT: 执行侦察 (移动+旋转+UART4实时识别)
+//           PLAN_PUSH:  根据识别结果规划推箱子 (push_box_plan_from_scout)
+//           EXEC_PUSH:  执行推箱子路点
 // 调用周期：主循环 while(1) 每次循环调用
 // ==========================================
 void car_control_main_task(void)
@@ -645,7 +792,12 @@ void car_control_main_task(void)
         if (car_flow_state != CAR_FLOW_IDLE)
         {
             car_flow_state = CAR_FLOW_IDLE;
-            car_error_code = CAR_ERROR_NONE;
+            // 🔴 保留 car_error_code / scout_item_count / scout_current_idx
+            //      (诊断面板需要 — Run=1 重新发车时在 WAIT_MAP 清零)
+            // 复位侦察执行状态
+            scout_active = 0;
+            scout_wait_scan = 0;
+            // scout_current_idx = 0;  // 🔴 调试阶段保留, 否则 SI 显示 0/N
         }
         return;
     }
@@ -664,7 +816,7 @@ void car_control_main_task(void)
             // 检查地图是否接收完成
             if (vision_uart_consume_map_ready())
             {
-                car_flow_state = CAR_FLOW_PLAN_PATH;
+                car_flow_state = CAR_FLOW_PLAN_SCOUT;
             }
             else if (vision_uart_is_map_failed())
             {
@@ -675,33 +827,19 @@ void car_control_main_task(void)
             // map_request_poll_task() 在主循环中并行轮询重试
             break;
 
-        case CAR_FLOW_PLAN_PATH:
+        // ========================================
+        // 🔴 阶段1: 规划侦察路径
+        // ========================================
+        case CAR_FLOW_PLAN_SCOUT:
         {
-            uint8 start_row, start_col, end_row, end_col;
-
-            // 在地图中查找起点 '@' 和终点 '.'
-            if (!map_find_symbol('@', &start_row, &start_col))
+            if (plan_scout_path(grid_map, scout_items, &scout_item_count))
             {
-                car_flow_state = CAR_FLOW_ERROR;
-                car_error_code = CAR_ERROR_NO_START;
-                Run = 0;
-                break;
-            }
-            if (!map_find_symbol('.', &end_row, &end_col))
-            {
-                car_flow_state = CAR_FLOW_ERROR;
-                car_error_code = CAR_ERROR_NO_TARGET;
-                Run = 0;
-                break;
-            }
-
-            // A* 路径规划 (智能模式: 对比自由/正交两种方案)
-            if (plan_navigation_on_global_map(start_row, start_col,
-                                              end_row, end_col,
-                                              NAV_PLAN_SMART))
-            {
-                car_flow_state = CAR_FLOW_EXEC_PATH;
-                execute_global_path();          // 启动路点执行
+                car_flow_state = CAR_FLOW_EXEC_SCOUT;
+                // 初始化侦察执行状态
+                scout_active = 1;
+                scout_current_idx = 0;
+                scout_wait_scan = 0;
+                execute_global_path();          // 启动侦察路点执行
             }
             else
             {
@@ -712,14 +850,53 @@ void car_control_main_task(void)
             break;
         }
 
-        case CAR_FLOW_EXEC_PATH:
+        // ========================================
+        // 🔴 阶段2: 执行侦察 (移动+旋转+UART4识别)
+        // move_state_machine + scout_scan_poll 在 PIT 中断中驱动
+        // 主循环仅检测侦察是否全部完成
+        // ========================================
+        case CAR_FLOW_EXEC_SCOUT:
+            if (scout_current_idx >= scout_item_count
+                && Nav_Curr_Waypoint >= Global_Nav_Path.count
+                && action_state == 0)
+            {
+                // 侦察完成 → 进入推箱子规划
+                beep_count = 1;               // 🔴 侦察完成提示
+                scout_active = 0;
+                scout_wait_scan = 0;
+                car_flow_state = CAR_FLOW_PLAN_PUSH;
+            }
+            break;
+
+        // ========================================
+        // 🔴 阶段3: 根据侦察结果规划推箱子路径
+        // ========================================
+        case CAR_FLOW_PLAN_PUSH:
+        {
+            if (push_box_plan_from_scout(grid_map, scout_items, scout_item_count))
+            {
+                car_flow_state = CAR_FLOW_EXEC_PUSH;
+                execute_global_path();          // 启动推箱子路点执行
+            }
+            else
+            {
+                car_flow_state = CAR_FLOW_ERROR;
+                car_error_code = CAR_ERROR_PLAN_FAILED;
+                Run = 0;
+            }
+            break;
+        }
+
+        // ========================================
+        // 🔴 阶段4: 执行推箱子
+        // ========================================
+        case CAR_FLOW_EXEC_PUSH:
             // 检测所有路点是否执行完毕
             if (Nav_Curr_Waypoint >= Global_Nav_Path.count
                 && action_state == 0)
             {
                 car_flow_state = CAR_FLOW_FINISHED;
                 Run = 0;
-                beep_count = 2;                 // 完成提示: 蜂鸣2声
             }
             break;
 
@@ -742,6 +919,9 @@ void move_state_machine(void)
         return;
     }
 
+    // 🔴 侦察等待状态: 不推进 action_state, 由 scout_scan_poll 接管
+    if (scout_wait_scan) return;
+
     switch (action_state)
     {
         case 0: // IDLE — 等待启动
@@ -751,6 +931,12 @@ void move_state_machine(void)
             if (Nav_Curr_Waypoint < Global_Nav_Path.count) {
                 Waypoint_t *wp = &Global_Nav_Path.points[Nav_Curr_Waypoint];
                 move_to_position(wp->target_x, wp->target_y);
+
+                // 🔴 侦察模式: 到达旋转路点时预清除 UART4 数据
+                if (scout_active && wp->target_yaw >= 0.0f) {
+                    uart4_received_number = 0xFF;
+                    scout_scan_timeout = 0;
+                }
                 action_state = 2; // 进入移动等待
             } else {
                 action_state = 0; // 路点耗尽 → 空闲
@@ -764,19 +950,31 @@ void move_state_machine(void)
                 float yaw = Global_Nav_Path.points[Nav_Curr_Waypoint].target_yaw;
                 if (yaw >= 0.0f && fabsf(angle_diff(yaw, IMU_Yaw_360)) > ANGLE_TOLERANCE)
                 {
-                    action_state = 3; // 进入旋转 (路点未完成, 快照在case4处理)
+                    action_state = 3; // 进入旋转
                 }
                 else
                 {
-                    // === 路点完全完成 (平移完成 + 无需旋转) ===
-                    if (vision_snapshot_cooldown > 0) {
-                        vision_snapshot_cooldown--;
-                    } else if (Vision_Trim_Enable && Vision_Last_Update_Time > 0) {
-                        beep_count = 1;               // 一声: 快照矫正
-                        vision_snapshot_correct();    // 视觉绝对坐标覆盖编码器
+                    // 🔴 侦察模式: 旋转被跳过时仍需等待 UART4 识别
+                    if (scout_active && yaw >= 0.0f) {
+                        scout_uart4_vote_reset();       // 🔴 清空投票容器
+                        uart4_received_number = 0xFF;
+                        scout_scan_timeout = 0;
+                        scout_wait_scan = 1;
+                        // 不推进 action_state — scout_scan_poll 在识别后推进
+                    } else {
+                        // === 路点完全完成 (平移完成 + 无需旋转) ===
+                        // 🔴 推箱子/侦察执行阶段不触发视觉快照 (纯编码器里程计)
+                        if (car_flow_state != CAR_FLOW_EXEC_SCOUT && car_flow_state != CAR_FLOW_EXEC_PUSH) {
+                            if (vision_snapshot_cooldown > 0) {
+                                vision_snapshot_cooldown--;
+                            } else if (Vision_Trim_Enable && Vision_Last_Update_Time > 0) {
+                                beep_count = 1;               // 一声: 快照矫正
+                                vision_snapshot_correct();    // 视觉绝对坐标覆盖编码器
+                            }
+                        }
+                        Nav_Curr_Waypoint++;
+                        action_state = 1; // 下一路点
                     }
-                    Nav_Curr_Waypoint++;
-                    action_state = 1; // 下一路点
                 }
             }
             break;
@@ -785,6 +983,12 @@ void move_state_machine(void)
             {
                 float yaw = Global_Nav_Path.points[Nav_Curr_Waypoint].target_yaw;
                 rotate_to_angle(yaw);
+
+                // 🔴 侦察模式: 旋转开始时清除 UART4 旧数据 (车头正对目标后接收新数据)
+                if (scout_active) {
+                    uart4_received_number = 0xFF;
+                    scout_scan_timeout = 0;
+                }
                 action_state = 4;
             }
             break;
@@ -792,15 +996,27 @@ void move_state_machine(void)
         case 4: // WAIT_ROTATE — 等旋转完成
             if (rotate_finish_flag)
             {
-                // === 路点完全完成 (平移+旋转) ===
-                if (vision_snapshot_cooldown > 0) {
-                    vision_snapshot_cooldown--;
-                } else if (Vision_Trim_Enable && Vision_Last_Update_Time > 0) {
-                    beep_count = 1;               // 一声: 快照矫正
-                    vision_snapshot_correct();    // 视觉绝对坐标覆盖编码器
+                // 🔴 侦察模式: 旋转完成后等待 UART4 识别
+                if (scout_active) {
+                    scout_uart4_vote_reset();       // 🔴 清空投票容器 (只统计正对目标后的数据)
+                    uart4_received_number = 0xFF;
+                    scout_scan_timeout = 0;
+                    scout_wait_scan = 1;
+                    // 不推进 action_state — scout_scan_poll 在识别后推进
+                } else {
+                    // === 路点完全完成 (平移+旋转) ===
+                    // 🔴 推箱子/侦察执行阶段不触发视觉快照 (纯编码器里程计)
+                    if (car_flow_state != CAR_FLOW_EXEC_SCOUT && car_flow_state != CAR_FLOW_EXEC_PUSH) {
+                        if (vision_snapshot_cooldown > 0) {
+                            vision_snapshot_cooldown--;
+                        } else if (Vision_Trim_Enable && Vision_Last_Update_Time > 0) {
+                            beep_count = 1;               // 一声: 快照矫正
+                            vision_snapshot_correct();    // 视觉绝对坐标覆盖编码器
+                        }
+                    }
+                    Nav_Curr_Waypoint++;
+                    action_state = 1; // 下一个路点
                 }
-                Nav_Curr_Waypoint++;
-                action_state = 1; // 下一个路点
             }
             break;
 
@@ -873,5 +1089,8 @@ void system_1ms_interrupt_scheduler(void)
 
         // 🔴 路点状态机 (放在最后, 本周期控制已完成, 可检测 flag 并启动下一段)
         move_state_machine();
+
+        // 🔴 侦察扫描轮询 (move_state_machine 之后, 消费 UART4 识别结果)
+        scout_scan_poll();
     }
 }

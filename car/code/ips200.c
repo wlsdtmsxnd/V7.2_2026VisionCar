@@ -4,6 +4,7 @@
 #include "move_strategy.h"
 #include "car_control.h"
 #include "art_uart.h"
+#include "imu.h"
 
 // ==========================================
 // IPS200 屏幕显示参数
@@ -309,79 +310,84 @@ static uint8 get_car_cell(uint8 *row, uint8 *col)
 
 // ==========================================
 // 函数名称：draw_map_info
-// 函数功能：绘制地图页的信息面板
-//           显示 Run、状态、路点、接收统计等诊断数据
+// 函数功能：绘制地图页的信息面板 (侦察卡点诊断)
+//           Y=0:    状态概览
+//           Y=32~200: 地图本体
+//           Y=208~304: 7行侦察卡点诊断
 // ==========================================
 static void draw_map_info(void)
 {
-    uint32 map_rx_age = 0;
-    uint32 pos_rx_age = 0;
-
-    if (vision_map_last_rx_time != 0)
-    {
-        map_rx_age = System_Run_Ms - vision_map_last_rx_time;
-    }
-    if (vision_pos_last_rx_time != 0)
-    {
-        pos_rx_age = System_Run_Ms - vision_pos_last_rx_time;
-    }
-
     ips200_set_font(IPS200_8X16_FONT);
     ips200_set_color(RGB565_WHITE, RGB565_BLACK);
 
-    // ---- 第一行：状态概览 ----
+    // ---- 第一行 Y=0: 状态概览 ----
     ips200_show_string(0, 0, "MAP P2");
-    ips200_show_string(80, 0, "run:");
-    ips200_show_int(112, 0, Run, 1);
-    ips200_show_string(128, 0, "a:");
-    ips200_show_int(144, 0, action_state, 1);
+    ips200_show_string(64, 0, "run:");
+    ips200_show_int(96, 0, Run, 1);
+    ips200_show_string(112, 0, "F:");
+    ips200_show_int(128, 0, car_flow_state, 1);
+    ips200_show_string(144, 0, "a:");
+    ips200_show_int(160, 0, action_state, 1);
 
-    // ---- 第二行：导航状态 ----
-    ips200_show_string(0, 208, "wp:");           // 当前路点索引
-    ips200_show_int(32, 208, Nav_Curr_Waypoint, 3);
-    ips200_show_string(72, 208, "cnt:");          // 总路点数
-    ips200_show_int(112, 208, Global_Nav_Path.count, 3);
-    ips200_show_string(152, 208, "p:");           // 位置环模式
-    ips200_show_int(176, 208, position_ring_mode, 1);
-    // ---- 第三行：接收统计 ----
-    ips200_show_string(0, 228, "rx:");            // 接收格子数
-    ips200_show_int(24, 228, vision_map_rx_cell_count, 3);
-    ips200_show_string(64, 228, "last:");          // 上帧格子数
-    ips200_show_int(104, 228, vision_map_last_cell_count, 3);
-    ips200_show_string(144, 228, "hole:");         // 上帧空洞数
-    ips200_show_int(184, 228, vision_map_last_hole_count, 3);
+    // ---- 安全取值 (防越界) ----
+    uint8  si_has = (scout_current_idx < scout_item_count) ? 1 : 0;
+    uint8  si_id  = si_has ? scout_items[scout_current_idx].id : 0xFF;
+    float  wp_yaw = (Global_Nav_Path.count > 0 && Nav_Curr_Waypoint < Global_Nav_Path.count)
+                    ? Global_Nav_Path.points[Nav_Curr_Waypoint].target_yaw : -1.0f;
 
-    // ---- 第四行：帧统计 ----
-    ips200_show_string(0, 248, "frm:");           // 地图帧计数
-    ips200_show_int(32, 248, vision_map_frame_count, 3);
-    ips200_show_string(72, 248, "try:");           // 重试次数
-    ips200_show_int(112, 248, vision_map_retry_count, 2);
-    ips200_show_string(144, 248, "head:");         // 帧头 M 计数
-    ips200_show_int(184, 248, vision_map_head_count, 3);
+    // ---- 行1 Y=208: F/E/A/SW ----
+    ips200_show_string(0, 208, "F:");
+    ips200_show_int(16, 208, car_flow_state, 1);
+    ips200_show_string(40, 208, "E:");
+    ips200_show_int(56, 208, car_error_code, 1);
+    ips200_show_string(80, 208, "A:");
+    ips200_show_int(96, 208, action_state, 1);
+    ips200_show_string(120, 208, "SW:");
+    ips200_show_int(144, 208, scout_wait_scan, 1);
 
-    // ---- 第五行：质量与延迟 ----
-    ips200_show_string(0, 268, "bad:");           // 无效字节数
-    ips200_show_int(32, 268, vision_map_bad_byte_count, 3);
-    ips200_show_string(72, 268, "age:");           // 地图数据年龄 (ms)
-    ips200_show_int(112, 268, map_rx_age, 4);
+    // ---- 行2 Y=224: SI/BM/TM ----
+    ips200_show_string(0, 224, "SI:");
+    ips200_show_int(24, 224, scout_current_idx, 2);
+    ips200_show_string(48, 224, "/");
+    ips200_show_int(56, 224, scout_item_count, 2);
+    ips200_show_string(80, 224, "BM:");
+    ips200_show_int(104, 224, push_plan_box_mask, 4);
+    ips200_show_string(152, 224, "TM:");
+    ips200_show_int(176, 224, push_plan_target_mask, 4);
 
-    // ---- 第六行：UART1 收发统计 ----
-    ips200_show_string(0, 288, "mreq:");           // 地图请求次数
-    ips200_show_int(32, 288, vision_uart1_map_request_count, 3);
-    ips200_show_string(72, 288, "u1:");            // UART1 总接收字节
-    ips200_show_int(96, 288, vision_uart1_rx_byte_count, 4);
-    ips200_show_string(152, 288, "preq:");         // 位置请求次数
-    ips200_show_int(184, 288, vision_uart1_pos_request_count, 3);
+    // ---- 行3 Y=240: WP/TY ----
+    ips200_show_string(0, 240, "WP:");
+    ips200_show_int(24, 240, Nav_Curr_Waypoint, 3);
+    ips200_show_string(56, 240, "/");
+    ips200_show_int(64, 240, Global_Nav_Path.count, 3);
+    ips200_show_string(104, 240, "TY:");
+    ips200_show_float(128, 240, wp_yaw, 4, 1);
 
-    // ---- 第七行：位置接收统计 ----
-    ips200_show_string(0, 304, "pH:");            // 位置帧头 P 计数
-    ips200_show_int(24, 304, vision_pos_head_count, 3);
-    ips200_show_string(56, 304, "pF:");            // 位置帧数
-    ips200_show_int(80, 304, vision_pos_frame_count, 3);
-    ips200_show_string(112, 304, "pOK:");          // 位置接受次数
-    ips200_show_int(152, 304, vision_pos_accept_count, 3);
-    ips200_show_string(184, 304, "pA:");           // 位置数据年龄 (ms)
-    ips200_show_int(208, 304, pos_rx_age, 3);
+    // ---- 行4 Y=256: MF/RF/TO/PF ----
+    ips200_show_string(0, 256, "MF:");
+    ips200_show_int(24, 256, move_finish_flag, 1);
+    ips200_show_string(48, 256, "RF:");
+    ips200_show_int(72, 256, rotate_finish_flag, 1);
+    ips200_show_string(96, 256, "TO:");
+    ips200_show_int(128, 256, scout_scan_timeout, 3);
+    ips200_show_string(168, 256, "PF:");
+    ips200_show_int(192, 256, push_plan_fail_reason, 1);
+
+    // ---- 行5 Y=272: U4/ID ----
+    ips200_show_string(0, 272, "U4:");
+    ips200_show_int(24, 272, uart4_received_number, 3);
+    ips200_show_string(72, 272, "ID:");
+    ips200_show_int(96, 272, si_id, 3);
+
+    // ---- 行6 Y=288: VB/VT/PC (侦察诊断) ----
+    ips200_show_string(0, 288, "VB:");
+    ips200_show_int(24, 288, push_plan_valid_box_count, 2);
+    ips200_show_string(56, 288, "VT:");
+    ips200_show_int(80, 288, push_plan_valid_target_count, 2);
+    ips200_show_string(112, 288, "PC:");
+    ips200_show_int(136, 288, push_plan_pair_count, 2);
+
+    // ---- 行7 Y=304: (保留) ----
 }
 
 // ==========================================

@@ -4,12 +4,12 @@
 #include "function.h"
 
 #define IMU_CTRL_PERIOD   0.005f  // IMU 解算周期 5ms (200Hz)
-#define GYRO_LSB_2000     16.4f   // 陀螺仪 LSB 灵敏度
-#define ACC_LSB_8G        4096.0f // 加速度计 LSB 灵敏度
+#define GYRO_LSB_2000_INV 0.06097561f  // 1.0f / 16.4f (优化浮点除法)
+#define ACC_LSB_8G_INV    0.00024414f  // 1.0f / 4096.0f (优化浮点除法)
 #define LPF_ALPHA         0.3f    // 加速度计低通滤波系数
 
 // 陀螺仪 Z 轴比例因子补偿 (360 / 357.85 ≈ 1.0060)
-#define GYRO_Z_SCALE      1.00074f 
+#define GYRO_Z_SCALE      0.999629f 
 
 // =========================================================
 // 基础参数配置与 PID 实例化
@@ -50,6 +50,7 @@ void imu_gyroOffset_init(void) {
 // 供 50ms 状态机使用的接口：清除累计误差
 void imu_reset_yaw(void) {
     IMU_Yaw_Total = 0.0f;
+    IMU_Yaw_360 = 0.0f; // 确保同步清零
 }
 
 // =========================================================
@@ -59,17 +60,17 @@ void imu_update(void) {
     imu660ra_get_gyro();
     imu660ra_get_acc();
 
-    // 1. 读取并转换为物理单位
-    float acc_raw_x = (float)imu660ra_acc_x / ACC_LSB_8G;
-    float acc_raw_y = (float)imu660ra_acc_y / ACC_LSB_8G;
-    float acc_raw_z = (float)imu660ra_acc_z / ACC_LSB_8G;
+    // 1. 读取并转换为物理单位 (乘法指令替代耗时除法指令)
+    float acc_raw_x = (float)imu660ra_acc_x * ACC_LSB_8G_INV;
+    float acc_raw_y = (float)imu660ra_acc_y * ACC_LSB_8G_INV;
+    float acc_raw_z = (float)imu660ra_acc_z * ACC_LSB_8G_INV;
 
     acc_filt_x = (acc_raw_x * LPF_ALPHA) + acc_filt_x * (1.0f - LPF_ALPHA);
     acc_filt_y = (acc_raw_y * LPF_ALPHA) + acc_filt_y * (1.0f - LPF_ALPHA);
     acc_filt_z = (acc_raw_z * LPF_ALPHA) + acc_filt_z * (1.0f - LPF_ALPHA);
 
     // 应用比例因子补偿
-    float gyro_z_raw = (((float)imu660ra_gyro_z - GyroOffset_Z) / GYRO_LSB_2000) * GYRO_Z_SCALE;
+    float gyro_z_raw = (((float)imu660ra_gyro_z - GyroOffset_Z) * GYRO_LSB_2000_INV) * GYRO_Z_SCALE;
     
     // 陀螺仪 Z 轴极小底噪死区
     if(fabsf(gyro_z_raw) < 0.15f) {
@@ -92,8 +93,8 @@ void imu_update(void) {
         ez_int = 0.0f; 
     }
 
-    float gx = DEG2RAD(((float)imu660ra_gyro_x - GyroOffset_X) / GYRO_LSB_2000);
-    float gy = DEG2RAD(((float)imu660ra_gyro_y - GyroOffset_Y) / GYRO_LSB_2000);
+    float gx = DEG2RAD(((float)imu660ra_gyro_x - GyroOffset_X) * GYRO_LSB_2000_INV);
+    float gy = DEG2RAD(((float)imu660ra_gyro_y - GyroOffset_Y) * GYRO_LSB_2000_INV);
     float gz = DEG2RAD(IMU_Gyro_Z_deg_s); 
 
     float ax = acc_filt_x, ay = acc_filt_y, az = acc_filt_z;
@@ -137,9 +138,13 @@ void imu_update(void) {
     IMU_Yaw_Total += delta;
     yaw_old = IMU_Yaw_Angle;
 
-    // 🔴 包装到 [0, 360) — 供外部控制使用，sin/cos 不受影响
-    IMU_Yaw_360 = fmodf(IMU_Yaw_Total, 360.0f);
-    if (IMU_Yaw_360 < 0.0f) IMU_Yaw_360 += 360.0f;
+    // ?? 极速增量包装到 [0, 360)，替代耗时的 fmodf 函数
+    IMU_Yaw_360 += delta;
+    if (IMU_Yaw_360 >= 360.0f) {
+        IMU_Yaw_360 -= 360.0f;
+    } else if (IMU_Yaw_360 < 0.0f) {
+        IMU_Yaw_360 += 360.0f;
+    }
 }
 
 // =========================================================
@@ -156,19 +161,20 @@ PID_t gyro_pid = {
 // =========================================================
 float gyro_control(float target_w)
 {
-    // 1. 设置目标期望角速度
-    gyro_pid.Target = target_w;
+    // ?? 死区修正：将死区作用于输入误差源头
+    // 确保底层控制环的平滑性，防止死区内的输出发生突变顿挫
+    if(fabsf(target_w - IMU_Gyro_Z_deg_s) < 1.0f) {
+        gyro_pid.Target = IMU_Gyro_Z_deg_s; // 强制当前误差算得 0，PID 依靠历史和 D 项进行平滑衰减
+    } else {
+        gyro_pid.Target = target_w;
+    }
 
-    // 2. 传入当前真实角速度反馈
-    gyro_pid.Actual = IMU_Gyro_Z_deg_s;//  °/s
+    // 传入当前真实角速度反馈
+    gyro_pid.Actual = IMU_Gyro_Z_deg_s;
 
-    // 3. 先执行 PID 更新 (保证 ErrorLast 时新, D 项不会因死区跳过而尖峰)
+    // 无论是否处于死区，PID 每拍必须更新以维持积分和微分的时间差连续性
     position_pid_update(&gyro_pid);
 
-    // 4. 死区判断: 误差 < 1°/s 时冻结输出 (防止微小抖动)
-    if(fabsf(target_w - IMU_Gyro_Z_deg_s) < 1.0f)
-        return 0.0f;
-
-    // 5. 返回修正量
+    // 返回修正量
     return gyro_pid.Out;
 }

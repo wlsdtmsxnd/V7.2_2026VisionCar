@@ -70,6 +70,7 @@ void LPUART4_IRQHandler(void)
         flexio_camera_uart_handler();
         
         gnss_uart_callback();
+		my_uart4_callback();
     }
         
     LPUART_ClearStatusFlags(LPUART4, kLPUART_RxOverrunFlag);

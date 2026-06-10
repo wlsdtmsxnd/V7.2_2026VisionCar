@@ -307,24 +307,33 @@ void ips200_show(void)
         ips200_show_string(0, 158, "GVelY:");
         ips200_show_float (48, 158, Global_Vel_Y, 3, 2);
 
-        // Row 10-11: 编码器 (4 values per line, 每个值 40px宽)
-        ips200_show_string(0, 182, "FE:");
-        ips200_show_float (24, 182, Filtered_Encoder[0], 3, 1);
-        ips200_show_float (72, 182, Filtered_Encoder[1], 3, 1);
-        ips200_show_float (120, 182, Filtered_Encoder[2], 3, 1);
-        ips200_show_float (168, 182, Filtered_Encoder[3], 3, 1);
+        // Row 10-13: UART4 接收诊断 (替换编码器 FE/TE)
+        {
+            uint32 u4_age = 0;
+            if (uart4_last_rx_time != 0) {
+                u4_age = System_Run_Ms - uart4_last_rx_time;
+            }
 
-        ips200_show_string(0, 200, "TE:");
-        ips200_show_float (24, 200, Target_Encoder[0], 3, 1);
-        ips200_show_float (72, 200, Target_Encoder[1], 3, 1);
-        ips200_show_float (120, 200, Target_Encoder[2], 3, 1);
-        ips200_show_float (168, 200, Target_Encoder[3], 3, 1);
+            ips200_show_string(0, 182, "U4B:");
+            ips200_show_int(32, 182, uart4_rx_byte_count, 5);
+            ips200_show_string(88, 182, "U4F:");
+            ips200_show_int(120, 182, uart4_valid_frame_count, 5);
 
-        // Row 12-13: 目标位置
-        ips200_show_string(0, 224, "TPosX:");
-        ips200_show_float (48, 224, Target_Pos_X, 3, 2);
-        ips200_show_string(0, 242, "TPosY:");
-        ips200_show_float (48, 242, Target_Pos_Y, 3, 2);
+            ips200_show_string(0, 200, "U4N:");
+            ips200_show_int(32, 200, uart4_last_number, 3);
+            ips200_show_string(80, 200, "U4R:");
+            ips200_show_int(112, 200, uart4_received_number, 3);
+
+            ips200_show_string(0, 218, "U4E:");
+            ips200_show_int(32, 218, uart4_bad_frame_count, 5);
+            ips200_show_string(88, 218, "AGE:");
+            ips200_show_int(120, 218, u4_age, 5);
+
+            ips200_show_string(0, 238, "U4L:");
+            ips200_show_int(32, 238, uart4_last_byte, 3);
+            ips200_show_string(80, 238, "U4V:");
+            ips200_show_int(112, 238, scout_uart4_voted_raw, 3);
+        }
 
         // Row 14: 偏航角
         ips200_show_string(0, 266, "Yaw:");
@@ -375,6 +384,7 @@ int main(void)
 
     pit_ms_init(PIT_CH0, 1);                     // PIT 通道0, 1ms 周期
     uart_rx_interrupt(UART_1, ZF_ENABLE);        // 使能摄像头串口接收中断
+    uart_rx_interrupt(UART_4, ZF_ENABLE);        // 🔴 使能 UART4 接收中断 (侦察数字识别)
     interrupt_global_enable(0);                  // 全局中断开启 (优先级阈值0)
 
     beep_trigger = 1;                            // 启动蜂鸣提示
