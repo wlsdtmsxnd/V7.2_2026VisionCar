@@ -140,9 +140,20 @@ void key_execute(void)
         move_to_position(Target_Pos_X, Target_Pos_Y);  // 重置段/查LUT/触发moving_position
     }
 
-    // ---- KEY_4: 发车 (置位 — 任务流程由 car_control_main_task 自动推进) ----
+    // ---- KEY_4: 发车 (置位 + 清debug — 任务流程由 car_control_main_task 自动推进) ----
     if (key_short_pressed(KEY_4))
     {
+        // 🔴 清除 debug/侦察信息 (fresh start — 不在 Run=0 分支清, 保留错误现场)
+        car_error_code = CAR_ERROR_NONE;
+        scout_active = 0;
+        scout_wait_scan = 0;
+        scout_current_idx = 0;
+        scout_item_count = 0;
+        scout_scan_timeout = 0;
+        scout_uart4_voted_raw = 0xFF;
+        vision_snapshot_count = 0;
+        vision_snapshot_cooldown = 0;
+
         Run = 1;
     }
 
@@ -262,20 +273,27 @@ extern uint8 action_state;            // 动作子状态
 // ==========================================
 // ips200_show — IPS200 调试显示屏渲染 (人眼观察)
 // 240×320 竖屏, 8×16 默认字体
-// Page 1: 状态总览 (位姿/速度/编码器/融合)
-// Page 2: 地图显示 (ips200_show_map)
+// Page 1: 状态总览 (位姿/速度/编码器/融合) — 50ms 刷新限流
+// Page 2: 地图显示 (ips200_show_map) — 100ms 刷新限流
 // 翻页时 (Turn_Page_Flag) 先清屏再重绘
 // ==========================================
 void ips200_show(void)
 {
+    static uint32 last_status_show_ms = 0;   // Page1 上次刷新时间
+
     if(Turn_Page_Flag)
     {
         ips200_clear();
         Turn_Page_Flag = 0;
+        last_status_show_ms = 0;             // 翻页强制刷新
     }
 
     if(1 == Page)
     {
+        // Page1 限流 50ms (主循环无节制的 SPI 刷新会严重拖慢响应)
+        if (System_Run_Ms - last_status_show_ms < 50)
+            return;
+        last_status_show_ms = System_Run_Ms;
         // ===== Page 1: 精简状态概览 (240x320, 8x16font) =====
         // Row 0: 状态条
         ips200_show_string(0, 0, "F:");
@@ -339,6 +357,13 @@ void ips200_show(void)
         ips200_show_string(0, 266, "Yaw:");
         ips200_show_float (40, 266, IMU_Yaw_360, 3, 2);
 
+        // 🔴 临时调试: 原始按键电平
+        ips200_show_string(0, 280, "K:");
+        ips200_show_int(16, 280, gpio_get_level(C15), 1);
+        ips200_show_int(32, 280, gpio_get_level(C14), 1);
+        ips200_show_int(48, 280, gpio_get_level(C13), 1);
+        ips200_show_int(64, 280, gpio_get_level(C12), 1);
+
         ips200_show_string(56, 296, "[2]TPX [3]TPY [4]GO");
     }
 
@@ -373,9 +398,8 @@ int main(void)
 
     map_init();                            // 地图结构初始化 (12×16 网格)
 
-    car_pose_init(Car_Start_X, Car_Start_Y, Car_Start_Yaw);     // 初始位姿: 全局(0.1,1.1)m,
-    waypoint_clear();
-    // 路点由 car_control_main_task() 在 PLAN_PATH 阶段通过 A* 规划自动生成
+    // 🔴 位姿初始化移至 CAR_FLOW_PREPARE_START (发车时 car_pose_init(0.15,1.2,270))
+    //    此处不再调用 car_pose_init / waypoint_clear, 避免与发车流程重复
     // ---- 第3阶段: 中断配置 ----
     // 优先级: PIT(0) > 摄像头UART(1) > 无线UART(2)
     interrupt_set_priority(PIT_IRQn, 0);         // 1ms PIT — 最高优先级

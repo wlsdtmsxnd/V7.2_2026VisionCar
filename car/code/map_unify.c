@@ -67,7 +67,7 @@ uint8 map_is_block(uint8 row, uint8 col)
     }
 
     value = grid_map[row][col];
-    return (value == '#' || value == '$' || value == '?');
+    return (value == '#' || value == '$' || value == '?' || value == MAP_CELL_BOMB);
 }
 
 // ==========================================

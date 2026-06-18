@@ -21,7 +21,7 @@ extern volatile uint8 uart1_mode;
 // ==========================================
 // 地图接收状态 (用于 car_control 流程调度)
 // ==========================================
-extern volatile uint8 vision_map_ready;          // 地图接收完成标志
+extern volatile uint8 vision_map_ready;          // 地图识别完成，可进入规划
 extern volatile uint8 vision_map_failed;         // 地图接收失败标志
 extern volatile uint8 vision_pos_ready;          // 位置接收完成标志
 extern volatile uint8 vision_map_retry_count;    // 地图重试次数
@@ -44,9 +44,9 @@ extern volatile uint16 vision_uart1_pos_request_count; // 位置请求次数
 // ==========================================
 // 地图空洞标记与计数
 // ==========================================
-extern volatile uint8 map_hole[MAP_ROWS][MAP_COLS];  // 空洞标记矩阵 (1=该格为 '?')
-extern volatile uint16 hole_count;                   // 当前帧空洞数 (本帧 '?' 数量)
-extern volatile uint16 persistent_hole_count;        // 累积未填充格子数 (跨帧持久, 0=全部填充完毕)
+extern volatile uint8 map_hole[MAP_ROWS][MAP_COLS];  // 1=该格尚未收到过有效的非'?'识别结果
+extern volatile uint16 hole_count;                   // 当前帧 '?' 数量，仅用于诊断显示
+extern volatile uint16 persistent_hole_count;        // 跨帧仍未完成识别的格子数，0=地图识别完成，可用于规划
 
 // ==========================================
 // 位置接收统计计数器

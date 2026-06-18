@@ -13,16 +13,32 @@
 #define VISION_ROT_X(px, py)  (px)
 #define VISION_ROT_Y(px, py)  (py)
 
+// 🔴🔴🔴 修改 2026-06-10 流程重构 🔴🔴🔴
+// 改动说明: 新增 PREPARE_START/EXEC_START_MOVE (发车起步段, 编码器到点后请求地图)
+//           新增 RETURN_HOME/EXEC_RETURN_HOME (无视障碍自由返航)
+//           IDLE 不再直接请求地图, 改为先走起步段
+// ============ 🔴🔴🔴 修改结束 🔴🔴🔴 ============
+// 🔴🔴🔴 修改 2026-06-10 匈牙利快速通道 🔴🔴🔴
+// 改动说明: 新增 PLAN_FAST_PUSH (UART4收到21号无图案→匈牙利最优指派)
+//           新增 scout_no_pattern_mode (21号触发标志)
+//           融合旧版无图案快速推箱逻辑, 与起步/返航流程兼容
+// ============ 🔴🔴🔴 修改结束 🔴🔴🔴 ============
+
 typedef enum {
-    CAR_FLOW_IDLE        = 0,
-    CAR_FLOW_WAIT_MAP    = 1,
+    CAR_FLOW_IDLE              = 0,
+    CAR_FLOW_PREPARE_START     = 1,  // 初始化位姿 + 规划起步段
+    CAR_FLOW_EXEC_START_MOVE   = 2,  // 执行起步段 (不做视觉快照)
+    CAR_FLOW_WAIT_MAP          = 3,  // 请求/等待地图帧
     // 🔴🔴🔴 两阶段推箱子流程: 侦察 → 配对 → 推送
-    CAR_FLOW_PLAN_SCOUT  = 2,  // 规划侦察路径
-    CAR_FLOW_EXEC_SCOUT  = 3,  // 执行侦察 (移动+旋转+UART4识别)
-    CAR_FLOW_PLAN_PUSH   = 4,  // 根据侦察结果规划推箱子
-    CAR_FLOW_EXEC_PUSH   = 5,  // 执行推箱子
-    CAR_FLOW_FINISHED    = 6,
-    CAR_FLOW_ERROR       = 7
+    CAR_FLOW_PLAN_SCOUT        = 4,  // 规划侦察路径
+    CAR_FLOW_EXEC_SCOUT        = 5,  // 执行侦察 (移动+旋转+UART4识别)
+    CAR_FLOW_PLAN_PUSH         = 6,  // 根据侦察结果规划推箱子
+    CAR_FLOW_EXEC_PUSH         = 7,  // 执行推箱子
+    CAR_FLOW_RETURN_HOME       = 8,  // 规划返航路径 (无视障碍)
+    CAR_FLOW_EXEC_RETURN_HOME  = 9,  // 执行返航
+    CAR_FLOW_FINISHED          = 10,
+    CAR_FLOW_ERROR             = 11,
+    CAR_FLOW_PLAN_FAST_PUSH    = 12   // 🔴 无图案快速推箱子 (UART4收到21号触发→匈牙利指派)
 } CarFlowState_t;
 
 typedef enum {
@@ -85,7 +101,9 @@ extern uint8  scout_current_idx;       // 当前侦察点索引
 extern uint8  scout_item_count;        // 侦察点总数
 extern uint16 scout_scan_timeout;      // UART4 识别超时计数 (20ms 周期)
 extern uint8  scout_uart4_voted_raw;   // UART4 投票结果 (0xFF=无结果)
+extern uint8  scout_no_pattern_mode;   // 🔴 1=UART4收到21号, 跳过图案侦察→匈牙利快速推箱
 extern ScoutItem_t scout_items[32];    // 侦察元数据 (含识别结果)
+extern GridPos_t g_fast_push_player;   // 🔴 21触发时保存的车位 (grid坐标), fast_push_plan 起点
 
 // ---- 旋转控制 ----
 extern float Rotation_Angle;           // 目标旋转角度 (rotate_to_angle 设置)

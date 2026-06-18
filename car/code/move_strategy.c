@@ -525,6 +525,9 @@ static PushAStarState shared_push_states[MAX_SHARED_PUSH_STATES];
 static int shared_push_heap[MAX_SHARED_PUSH_STATES];
 static uint16 shared_push_g_cost[MAP_ROWS][MAP_COLS][MAP_ROWS][MAP_COLS];
 
+// 3 个箱子以内直接枚举全部推送顺序, 用真实推箱求解结果选最短时间
+#define PUSH_ORDER_EXHAUSTIVE_MAX 3
+
 // ---- 路点记录 ----
 #define PLAN_PATH_MAX  512
 static GridPos_t plan_raw_path[PLAN_PATH_MAX];
@@ -657,9 +660,11 @@ uint8 scan_bombs(char map[MAP_ROWS][MAP_COLS], GridPos_t *bombs, uint8 max_bombs
 // ==========================================
 // 函数名称：generate_sub_map_from_map
 // 函数功能：从源地图生成推箱子专用子地图
-//           清除动态元素(@ $ . *) → '-'，保留墙壁 '#'
+//           清除动态元素(@ $ . *) → '-'（空地，可通过）
 //           当前配对的目标点 → '.'，当前箱子 → '$'
 //           未处理箱子 → '#'（视为墙壁）
+//           ⚠️ 其他配对的目标点保留为 '-'（空地）
+//              推箱 A* 可穿过，上位机可能因此误匹配 —— 已知 bug
 // ==========================================
 void generate_sub_map_from_map(char sub_map[MAP_ROWS][MAP_COLS], char src_map[MAP_ROWS][MAP_COLS],
                                 BoxTargetPair *curr_pair, BoxTargetPair *all_pairs, uint8 pair_cnt, uint8 curr_idx) {
@@ -753,7 +758,7 @@ static uint16 estimate_move_time_cost(CarMoveResult *r)
         turn_count = r->seg_count - 1;
     }
 
-    return move_steps * 10 + turn_count * 15;
+    return move_steps * 10 + turn_count * 30;
 }
 
 // ==========================================
@@ -1459,22 +1464,118 @@ static void add_move_segments_to_nav_path(CarMoveResult *move, int8 *row, int8 *
     }
 }
 
+// 🔴 hungarian_assign 前向声明 (定义在 build_correct_pairs 之后)
+static void hungarian_assign(const uint16 *cost, uint8 n_rows, uint8 n_cols, uint8 *assign);
+
+// 🔴 next_permutation: 字典序下一个排列 (用于同ID内目标排列枚举)
+// 返回 1=成功生成下一排列, 0=已回到升序 (所有排列穷尽一轮)
+static uint8 next_permutation(uint8 *arr, uint8 n) {
+    if (n <= 1) return 0;
+    int8 i = (int8)n - 2;
+    while (i >= 0 && arr[i] >= arr[i + 1]) i--;
+    if (i < 0) {
+        uint8 L = 0;
+        uint8 R = n - 1;
+        while (L < R) { uint8 t = arr[L]; arr[L] = arr[R]; arr[R] = t; L++; R--; }
+        return 0;
+    }
+    int8 j = (int8)n - 1;
+    while (arr[i] >= arr[j]) j--;
+    { uint8 t = arr[i]; arr[i] = arr[j]; arr[j] = t; }
+    { uint8 L = (uint8)(i + 1), R = n - 1;
+      while (L < R) { uint8 t = arr[L]; arr[L] = arr[R]; arr[R] = t; L++; R--; } }
+    return 1;
+}
+
 // ==========================================
 // 函数名称：build_correct_pairs
 // 函数功能：按识别号码配对箱子和目标
 //           🔴 箱子编号 10~19 → id 0~9, 目标编号 0~9 → id 0~9
-//           同 id 的配成一对
+//           同 id 内多个箱子/目标自由配对 (匈牙利算法最优指派)
+//           同 id 数量不等/未识别项进入剩余池; 若最终仅剩 1 箱 + 1 目标则自动配对
+//           🔴 max_pairs 防止越界
 // ==========================================
-uint8 build_correct_pairs(ScannedResult *result, BoxTargetPair *pairs) {
+uint8 build_correct_pairs(ScannedResult *result, BoxTargetPair *pairs, uint8 max_pairs) {
     uint8 pair_cnt = 0;
-    // 🔴 从 0 开始 (配对 id 为 0~9)
+    GridPos_t rem_boxes[16];
+    GridPos_t rem_targets[16];
+    uint8 rem_box_count = 0;
+    uint8 rem_target_count = 0;
+
+    for (uint8 i = 0; i < result->unknown_box_count && rem_box_count < 16; i++) {
+        rem_boxes[rem_box_count++] = result->unknown_boxes[i];
+    }
+    for (uint8 i = 0; i < result->unknown_target_count && rem_target_count < 16; i++) {
+        rem_targets[rem_target_count++] = result->unknown_targets[i];
+    }
+
     for (uint8 id = 0; id <= 9; id++) {
-        if (result->box_found[id] && result->target_found[id]) {
-            pairs[pair_cnt].box_pos    = result->boxes[id];
-            pairs[pair_cnt].target_pos = result->targets[id];
-            pair_cnt++;
+        uint8 nb = result->box_count[id];
+        uint8 nt = result->target_count[id];
+        if (nb == 0 && nt == 0) continue;
+
+        if (nb == 0) {
+            for (uint8 ti = 0; ti < nt && rem_target_count < 16; ti++) {
+                rem_targets[rem_target_count++] = result->targets[id][ti];
+            }
+            continue;
+        }
+        if (nt == 0) {
+            for (uint8 bi = 0; bi < nb && rem_box_count < 16; bi++) {
+                rem_boxes[rem_box_count++] = result->boxes[id][bi];
+            }
+            continue;
+        }
+
+        uint8 assign[MAX_DUP_PER_ID];
+        uint8 target_used[MAX_DUP_PER_ID] = {0};
+        for (uint8 bi = 0; bi < MAX_DUP_PER_ID; bi++) {
+            assign[bi] = 0xFF;
+        }
+
+        if (nb == 1 && nt == 1) {
+            assign[0] = 0;
+        } else {
+            uint16 cost[MAX_DUP_PER_ID * MAX_DUP_PER_ID];
+            for (uint8 bi = 0; bi < nb; bi++) {
+                for (uint8 ti = 0; ti < nt; ti++) {
+                    cost[bi * nt + ti] = (uint16)(
+                        abs((int)result->boxes[id][bi].row - (int)result->targets[id][ti].row)
+                      + abs((int)result->boxes[id][bi].col - (int)result->targets[id][ti].col));
+                }
+            }
+            hungarian_assign(cost, nb, nt, assign);
+        }
+
+        for (uint8 bi = 0; bi < nb; bi++) {
+            if (assign[bi] != 0xFF && assign[bi] < nt) {
+                if (pair_cnt >= max_pairs) return pair_cnt;
+                pairs[pair_cnt].box_pos    = result->boxes[id][bi];
+                pairs[pair_cnt].target_pos = result->targets[id][assign[bi]];
+                target_used[assign[bi]] = 1;
+                pair_cnt++;
+            } else if (rem_box_count < 16) {
+                rem_boxes[rem_box_count++] = result->boxes[id][bi];
+            }
+        }
+
+        for (uint8 ti = 0; ti < nt; ti++) {
+            if (!target_used[ti] && rem_target_count < 16) {
+                rem_targets[rem_target_count++] = result->targets[id][ti];
+            }
         }
     }
+
+    if (rem_box_count == 1 && rem_target_count == 1) {
+        if (pair_cnt >= max_pairs) return pair_cnt;
+        pairs[pair_cnt].box_pos    = rem_boxes[0];
+        pairs[pair_cnt].target_pos = rem_targets[0];
+        pair_cnt++;
+    } else if (rem_box_count != 0 || rem_target_count != 0) {
+        push_plan_fail_reason = 8;  // 剩余项不是唯一一箱一目标, 无法安全自动配对
+        return 0;
+    }
+
     return pair_cnt;
 }
 
@@ -1482,6 +1583,7 @@ uint8 build_correct_pairs(ScannedResult *result, BoxTargetPair *pairs) {
 // 函数名称：box_push_main_with_pairs
 // 函数功能：箱子推送主函数（使用预配对列表）
 //           逐对推箱子，必要时用炸弹破墙
+//           不追加返航路径；返航由 car_control 的 RETURN_HOME 阶段统一处理
 // ==========================================
 uint8 box_push_main_with_pairs(char map[MAP_ROWS][MAP_COLS], char working_map[MAP_ROWS][MAP_COLS],
                                 CarMoveResult *final_result, BoxTargetPair *pairs, uint8 pair_cnt,
@@ -1491,12 +1593,12 @@ uint8 box_push_main_with_pairs(char map[MAP_ROWS][MAP_COLS], char working_map[MA
     uint8 bomb_used[8] = {0};
     char sub_map[MAP_ROWS][MAP_COLS] = {{0}};
     char bomb_sub_map[MAP_ROWS][MAP_COLS] = {{0}};
-    char return_map[MAP_ROWS][MAP_COLS] = {{0}};
     CarMoveResult tmp_result;
     CarMoveResult bomb_result;
-    CarMoveResult return_result;
 
     memset(final_result, 0, sizeof(CarMoveResult));
+    (void)map;
+    (void)start_pos;
 
     player = (GridPos_t){0, 0};
     for (uint8 r = 0; r < MAP_ROWS; r++)
@@ -1582,23 +1684,83 @@ uint8 box_push_main_with_pairs(char map[MAP_ROWS][MAP_COLS], char working_map[MA
         }
     }
 
-    /* 最终返回路径：回到原始发车位置 */
-    for (uint8 r = 0; r < MAP_ROWS; r++) {
-        for (uint8 c = 0; c < MAP_COLS; c++) {
-            return_map[r][c] = (working_map[r][c] == '#') ? '#' : '-';
-        }
+    return 1;
+}
+
+static uint32 calc_push_time_cost(const CarMoveResult *result)
+{
+    uint32 move_steps = 0;
+    uint32 turn_count = 0;
+
+    if (result == NULL || result->seg_count == 0) return 0xFFFFFFFFu;
+
+    for (uint8 i = 0; i < result->seg_count; i++) {
+        move_steps += result->segments[i].steps;
     }
-    memset(&return_result, 0, sizeof(CarMoveResult));
-    if (move_astar_smart(return_map, player, start_pos, &return_result)) {
-        for (uint8 s = 0; s < return_result.seg_count; s++) {
-            if (final_result->seg_count >= 128) break;
-            final_result->segments[final_result->seg_count] = return_result.segments[s];
-            final_result->seg_count++;
-            final_result->total_dx += return_result.segments[s].dx * return_result.segments[s].steps;
-            final_result->total_dy += return_result.segments[s].dy * return_result.segments[s].steps;
-        }
+    if (result->seg_count > 0) {
+        turn_count = result->seg_count - 1;
+    }
+
+    return move_steps * 10u + turn_count * 30u;
+}
+
+static uint8 evaluate_pair_order(char base_map[MAP_ROWS][MAP_COLS],
+                                 BoxTargetPair *pairs,
+                                 uint8 pair_cnt,
+                                 uint8 *order,
+                                 GridPos_t start_pos,
+                                 CarMoveResult *best_result,
+                                 char best_map[MAP_ROWS][MAP_COLS],
+                                 uint32 *best_cost)
+{
+    char try_map[MAP_ROWS][MAP_COLS];
+    BoxTargetPair try_pairs[16];
+    CarMoveResult try_result;
+
+    memcpy(try_map, base_map, sizeof(try_map));
+    for (uint8 i = 0; i < pair_cnt; i++) {
+        try_pairs[i] = pairs[order[i]];
+    }
+    memset(&try_result, 0, sizeof(try_result));
+
+    if (!box_push_main_with_pairs(try_map, try_map, &try_result, try_pairs, pair_cnt, start_pos)) {
+        return 0;
+    }
+
+    uint32 cost = calc_push_time_cost(&try_result);
+    if (cost < *best_cost) {
+        *best_cost = cost;
+        *best_result = try_result;
+        memcpy(best_map, try_map, sizeof(try_map));
     }
     return 1;
+}
+
+static uint8 select_shortest_pair_order(char base_map[MAP_ROWS][MAP_COLS],
+                                        BoxTargetPair *pairs,
+                                        uint8 pair_cnt,
+                                        GridPos_t start_pos,
+                                        CarMoveResult *best_result,
+                                        char best_map[MAP_ROWS][MAP_COLS],
+                                        uint32 *best_cost)
+{
+    uint8 order[16];
+    uint8 found = 0;
+
+    if (pair_cnt == 0 || pair_cnt > PUSH_ORDER_EXHAUSTIVE_MAX) return 0;
+
+    for (uint8 i = 0; i < pair_cnt; i++) {
+        order[i] = i;
+    }
+
+    do {
+        if (evaluate_pair_order(base_map, pairs, pair_cnt, order, start_pos,
+                                best_result, best_map, best_cost)) {
+            found = 1;
+        }
+    } while (next_permutation(order, pair_cnt));
+
+    return found;
 }
 
 // =======================================================================
@@ -1896,30 +2058,45 @@ uint8 push_box_plan_from_scout(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *i
     memset(&scanned, 0, sizeof(scanned));
 
     for (uint8 i = 0; i < item_cnt; i++) {
-        if (!items[i].valid) continue;  // 跳过未识别的
+        if (!items[i].valid || items[i].id > 9) {
+            if (items[i].is_box) {
+                if (scanned.unknown_box_count >= MAX_DUP_PER_ID) {
+                    push_plan_fail_reason = 2;
+                    return 0;
+                }
+                scanned.unknown_boxes[scanned.unknown_box_count++] = items[i].object_pos;
+            } else {
+                if (scanned.unknown_target_count >= MAX_DUP_PER_ID) {
+                    push_plan_fail_reason = 3;
+                    return 0;
+                }
+                scanned.unknown_targets[scanned.unknown_target_count++] = items[i].object_pos;
+            }
+            continue;
+        }
         uint8 id = items[i].id;
-        if (id > 9) continue;           // 无效 id
         if (items[i].is_box) {
-            if (scanned.box_found[id]) {
-                push_plan_fail_reason = 2;  // 🔴 重复箱子 ID
+            if (scanned.box_count[id] >= MAX_DUP_PER_ID) {
+                push_plan_fail_reason = 2;  // 🔴 同ID箱子数量超出上限
                 return 0;
             }
-            scanned.boxes[id] = items[i].object_pos;
-            scanned.box_found[id] = 1;
+            scanned.boxes[id][scanned.box_count[id]++] = items[i].object_pos;
         } else {
-            if (scanned.target_found[id]) {
-                push_plan_fail_reason = 3;  // 🔴 重复目标 ID
+            if (scanned.target_count[id] >= MAX_DUP_PER_ID) {
+                push_plan_fail_reason = 3;  // 🔴 同ID目标数量超出上限
                 return 0;
             }
-            scanned.targets[id] = items[i].object_pos;
-            scanned.target_found[id] = 1;
+            scanned.targets[id][scanned.target_count[id]++] = items[i].object_pos;
         }
     }
 
     BoxTargetPair pairs[16];
-    uint8 pair_cnt = build_correct_pairs(&scanned, pairs);
+    uint8 pair_cnt = build_correct_pairs(&scanned, pairs, 16);
     push_plan_pair_count = pair_cnt;
-    if (pair_cnt == 0) { push_plan_fail_reason = 4; return 0; }
+    if (pair_cnt == 0) {
+        if (push_plan_fail_reason == 0) push_plan_fail_reason = 4;  // 仅当 build_correct_pairs 未设置原因时
+        return 0;
+    }
 
     // ==== 2. 从 saved_working_map 找当前玩家位置 ====
     GridPos_t player = {0, 0};
@@ -1944,7 +2121,371 @@ uint8 push_box_plan_from_scout(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *i
     // 记录起点
     plan_record_pos(player.row, player.col);
 
-    // ==== 4. 执行推箱子 (使用保存的地图) ====
+    // ==== 3.5. 构建多ID配对跟踪 (用于重试时排列枚举) ====
+    // 记录每个有多对的 ID 在 pairs[] 中的区间范围 + 匈牙利指派结果
+    uint8 multi_id_list[10];          // 哪些 ID 有 nb==nt>=2
+    uint8 multi_id_start[10];         // 该 ID 在 pairs[] 中的起始索引
+    uint8 multi_id_count[10];         // 该 ID 的配对数
+    uint8 multi_id_cur[10][MAX_DUP_PER_ID]; // cur[bi] = 当前分配的目标索引
+    uint8 multi_cnt = 0;
+    {
+        uint8 pi = 0;
+        for (uint8 id = 0; id <= 9; id++) {
+            uint8 nb = scanned.box_count[id];
+            uint8 nt = scanned.target_count[id];
+            uint8 n  = (nb < nt) ? nb : nt;
+            if (n == 0) continue;
+            if (n >= 2) {
+                multi_id_list[multi_cnt]  = id;
+                multi_id_start[multi_cnt] = pi;
+                multi_id_count[multi_cnt] = n;
+
+                if (pair_cnt <= PUSH_ORDER_EXHAUSTIVE_MAX) {
+                    // 3 箱以内从完整目标排列开始枚举, 不只从 Hungarian 结果后半段尝试
+                    for (uint8 bi = 0; bi < n; bi++) {
+                        multi_id_cur[multi_cnt][bi] = bi;
+                        pairs[pi + bi].target_pos = scanned.targets[id][bi];
+                    }
+                } else {
+                    // 大数量时保留旧策略: 从 Hungarian 结果开始做有限重试
+                    for (uint8 bi = 0; bi < n; bi++) {
+                        GridPos_t t = pairs[pi + bi].target_pos;
+                        for (uint8 ti = 0; ti < n; ti++) {
+                            if (t.row == scanned.targets[id][ti].row &&
+                                t.col == scanned.targets[id][ti].col) {
+                                multi_id_cur[multi_cnt][bi] = ti;
+                                break;
+                            }
+                        }
+                    }
+                }
+                multi_cnt++;
+            }
+            pi += n;
+        }
+    }
+
+    // ==== 4. 执行推箱子: 3 箱以内枚举顺序, 选择能全部推完且时间代价最短的方案 ====
+    {
+        CarMoveResult best_result;
+        char best_map[MAP_ROWS][MAP_COLS];
+        uint32 best_cost = 0xFFFFFFFFu;
+        uint8 found_best = 0;
+        uint8 attempt = 0;
+        #define MAX_RETRY_ATTEMPTS 128
+
+        memset(&best_result, 0, sizeof(best_result));
+        memset(best_map, 0, sizeof(best_map));
+
+        while (attempt < MAX_RETRY_ATTEMPTS) {
+            uint8 ok = 0;
+            CarMoveResult candidate_result;
+            char candidate_map[MAP_ROWS][MAP_COLS];
+            uint32 candidate_cost = 0xFFFFFFFFu;
+
+            memset(&candidate_result, 0, sizeof(candidate_result));
+            memset(candidate_map, 0, sizeof(candidate_map));
+
+            if (pair_cnt <= PUSH_ORDER_EXHAUSTIVE_MAX) {
+                ok = select_shortest_pair_order(saved_working_map, pairs, pair_cnt,
+                                                saved_origin_pos,
+                                                &candidate_result, candidate_map,
+                                                &candidate_cost);
+            } else {
+                char try_map[MAP_ROWS][MAP_COLS];
+                BoxTargetPair try_pairs[16];
+
+                memcpy(try_map, saved_working_map, sizeof(try_map));
+                memcpy(try_pairs, pairs, pair_cnt * sizeof(BoxTargetPair));
+
+                ok = box_push_main_with_pairs(try_map, try_map,
+                                              &candidate_result, try_pairs, pair_cnt,
+                                              saved_origin_pos);
+                if (ok) {
+                    candidate_cost = calc_push_time_cost(&candidate_result);
+                    memcpy(candidate_map, try_map, sizeof(candidate_map));
+                }
+            }
+
+            if (ok && candidate_cost < best_cost) {
+                best_cost = candidate_cost;
+                best_result = candidate_result;
+                memcpy(best_map, candidate_map, sizeof(best_map));
+                found_best = 1;
+            }
+
+            // 🔴 无多配对ID → 不需要重试
+            if (multi_cnt == 0) break;
+
+            // 🔴 生成下一组排列: 从最后一个 multi-ID 开始进位
+            {
+                uint8 advanced = 0;
+                for (int8 m = (int8)multi_cnt - 1; m >= 0; m--) {
+                    if (next_permutation(multi_id_cur[m], multi_id_count[m])) {
+                        // 成功前进 → 重建该 ID 的 pairs[] 目标
+                        uint8 id    = multi_id_list[m];
+                        uint8 start = multi_id_start[m];
+                        for (uint8 bi = 0; bi < multi_id_count[m]; bi++) {
+                            pairs[start + bi].target_pos =
+                                scanned.targets[id][multi_id_cur[m][bi]];
+                        }
+                        advanced = 1;
+                        break;
+                    } else {
+                        // 该 ID 排列穷尽 → 重置为初始排列, 进位到前一个 ID
+                        // (next_permutation 返回 0 时数组已回到升序)
+                        uint8 id    = multi_id_list[m];
+                        uint8 start = multi_id_start[m];
+                        for (uint8 bi = 0; bi < multi_id_count[m]; bi++) {
+                            pairs[start + bi].target_pos =
+                                scanned.targets[id][multi_id_cur[m][bi]];
+                        }
+                    }
+                }
+                if (!advanced) break;  // 所有排列穷尽
+            }
+            attempt++;
+        }
+        #undef MAX_RETRY_ATTEMPTS
+
+        if (!found_best) {
+            push_plan_fail_reason = 6;  // 🔴 推箱子求解失败 (所有排列均失败)
+            return 0;
+        }
+
+        memcpy(saved_working_map, best_map, sizeof(saved_working_map));
+        plan_raw_count = 0;
+        memset(plan_raw_path, 0, sizeof(plan_raw_path));
+        plan_record_pos(player.row, player.col);
+        plan_record_segments(&best_result, &player.row, &player.col);
+    }
+
+    // ==== 5. 输出 → Global_Nav_Path ====
+    plan_flush_to_nav_path();
+
+    if (Global_Nav_Path.count == 0) { push_plan_fail_reason = 7; return 0; }
+    return 1;
+}
+
+// =======================================================================
+// 🔴🔴🔴 hungarian_assign — 匈牙利算法求最优指派 (Kuhn-Munkres) 🔴🔴🔴
+// 输入: cost[n_rows][n_cols] 代价矩阵 (行优先存储, 一维数组)
+//       n_rows = 箱子数, n_cols = 目标点数
+// 输出: assign[n_rows] = 每个箱子分配的目标点索引 (0xFF=未分配)
+// 复杂度: O(N³), N = max(n_rows, n_cols), N ≤ 16
+// 参考: Kuhn-Munkres 标准实现 (1-based 索引, int32 电位)
+// ⚠️ 当前未被调用 — fast_push_plan 使用贪心而非匈牙利
+// =======================================================================
+static void hungarian_assign(const uint16 *cost, uint8 n_rows, uint8 n_cols, uint8 *assign) {
+    uint8 N = (n_rows > n_cols) ? n_rows : n_cols;
+    if (N > 16) N = 16;
+    if (N == 0) return;
+
+    // ---- 1. 构建方阵 a[N][N] (int32, 不足部分填 0) ----
+    int32_t a[16][16];
+    for (uint8 i = 0; i < N; i++) {
+        for (uint8 j = 0; j < N; j++) {
+            if (i < n_rows && j < n_cols) {
+                a[i][j] = (int32_t)cost[i * n_cols + j];
+            } else {
+                a[i][j] = 0;
+            }
+        }
+    }
+
+    // ---- 2. 匈牙利算法 (1-based 索引, 0 号位用于增广) ----
+    int32_t u[17] = {0};   // u[1..N] 行电位
+    int32_t v[17] = {0};   // v[1..N] 列电位
+    int32_t p[17] = {0};   // p[j] = 列 j 匹配的行索引 (1-based)
+    int32_t way[17] = {0}; // way[j] = 增广路径上前驱列
+    int32_t minv[17];
+    uint8   used[17];
+
+    for (int32_t i = 1; i <= (int32_t)N; i++) {
+        p[0] = i;
+        int32_t j0 = 0;
+        for (int32_t j = 0; j <= N; j++) {
+            minv[j] = 0x7FFFFFFF;
+            used[j] = 0;
+        }
+
+        int32_t i0, j1, delta;
+        do {
+            used[j0] = 1;
+            i0 = p[j0];
+            delta = 0x7FFFFFFF;
+            j1 = 0;
+
+            for (int32_t j = 1; j <= (int32_t)N; j++) {
+                if (!used[j]) {
+                    int32_t cur = a[i0 - 1][j - 1] - u[i0] - v[j];
+                    if (cur < minv[j]) {
+                        minv[j] = cur;
+                        way[j] = j0;
+                    }
+                    if (minv[j] < delta) {
+                        delta = minv[j];
+                        j1 = j;
+                    }
+                }
+            }
+
+            for (int32_t j = 0; j <= (int32_t)N; j++) {
+                if (used[j]) {
+                    u[p[j]] += delta;
+                    v[j] -= delta;
+                } else {
+                    minv[j] -= delta;
+                }
+            }
+            j0 = j1;
+        } while (p[j0] != 0);
+
+        // 增广路径回溯
+        do {
+            j1 = way[j0];
+            p[j0] = p[j1];
+            j0 = j1;
+        } while (j0 != 0);
+    }
+
+    // ---- 3. 提取结果: p[j]=i → assign[i-1]=j-1 ----
+    for (uint8 r = 0; r < n_rows; r++) {
+        assign[r] = 0xFF;
+    }
+    for (int32_t j = 1; j <= (int32_t)N; j++) {
+        int32_t ri = p[j];  // 1-based 行号
+        if (ri >= 1 && (uint8)(ri - 1) < n_rows && (uint8)(j - 1) < n_cols) {
+            assign[ri - 1] = (uint8)(j - 1);
+        }
+    }
+}
+
+// =======================================================================
+// 🔴🔴🔴 fast_push_plan — 无图案模式: 贪心最近邻指派 (2026-06-10) 🔴🔴🔴
+// 前提: plan_scout_path 已执行 (saved_working_map / saved_origin_pos 已保存)
+//       scout_items 中 is_box+object_pos 有效 (plan_scout_path 填充)
+//       无需 valid/id (无图案无法识别)
+// player_pos: 21 触发时车实际所在的 grid 坐标 (替代 saved_working_map 中错位的 @)
+// 策略:
+//   1. 提取所有箱子/目标点位置
+//   2. 🔴 修复 saved_working_map 中 @ 到 player_pos (消除位置不一致)
+//   3. 🔴 贪心配对: 每个箱子绑定曼哈顿距离最近的未使用目标
+//       (注意: 无路径冲突检测, 推箱路径可能穿过其他目标点,
+//        上位机看到箱子经过非配对目标时会误匹配消除, 是已知 bug)
+//   4. 🔴 曼哈顿贪心排序 pairs (每次选离当前位置最近的箱子先推)
+//   5. 调用 box_push_main_with_pairs 逐对推 (复用现有逻辑)
+// 输出: Global_Nav_Path (推箱子路点序列)
+// 返回: 1=成功, 0=失败 (push_plan_fail_reason 编码失败原因)
+// =======================================================================
+uint8 fast_push_plan(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *items, uint8 item_cnt, GridPos_t player_pos) {
+    Global_Nav_Path.count = 0;
+    push_plan_fail_reason        = 0;
+    push_plan_box_mask           = 0;
+    push_plan_target_mask        = 0;
+    push_plan_valid_box_count    = 0;  // 无图案模式=0 (无ID统计)
+    push_plan_valid_target_count = 0;
+    push_plan_pair_count         = 0;
+
+    if (item_cnt == 0) { push_plan_fail_reason = 1; return 0; }
+
+    // ==== 1. 从 items 提取箱子/目标点位置 ====
+    GridPos_t boxes[16], targets[16];
+    uint8 box_cnt = 0, target_cnt = 0;
+
+    for (uint8 i = 0; i < item_cnt; i++) {
+        if (items[i].is_box && box_cnt < 16) {
+            boxes[box_cnt++] = items[i].object_pos;
+        } else if (!items[i].is_box && target_cnt < 16) {
+            targets[target_cnt++] = items[i].object_pos;
+        }
+    }
+
+    if (box_cnt == 0 || target_cnt == 0) { push_plan_fail_reason = 4; return 0; }
+
+    // ==== 2. 🔴 修复 saved_working_map 中 @ → player_pos (消除问题一的位置不一致) ====
+    // plan_scout_path 把 @ 写在了最后一个侦察点, 但车实际停在 player_pos
+    // (21 在第一个侦察点就被识别了)
+    for (uint8 r = 0; r < MAP_ROWS; r++) {
+        for (uint8 c = 0; c < MAP_COLS; c++) {
+            if (saved_working_map[r][c] == '@') {
+                saved_working_map[r][c] = '-';
+            }
+        }
+    }
+    saved_working_map[player_pos.row][player_pos.col] = '@';
+
+    // ==== 3. 贪心配对: 每个箱子 → 曼哈顿距离最近的未使用目标 ====
+    //     匈牙利只优化总代价, 同等代价下可能让路径几何交叉;
+    //     贪心配对保证每个箱子去最近的目标, 路径天然不交叉
+    //     🔴 先按行优先排序 boxes[] — 保证配对结果稳定, 箱+目标混排顺序不可依赖
+    BoxTargetPair pairs[16];
+    uint8 pair_cnt = 0;
+    {
+        // 行优先排序 boxes (冒泡, N≤16)
+        for (uint8 a = 0; a < box_cnt; a++) {
+            for (uint8 b = a + 1; b < box_cnt; b++) {
+                if (boxes[b].row < boxes[a].row
+                    || (boxes[b].row == boxes[a].row && boxes[b].col < boxes[a].col)) {
+                    GridPos_t tmp = boxes[a]; boxes[a] = boxes[b]; boxes[b] = tmp;
+                }
+            }
+        }
+        uint8 target_used[16] = {0};
+        for (uint8 i = 0; i < box_cnt; i++) {
+            uint8 best_j = 0xFF;
+            uint16 best_d = 0xFFFF;
+            for (uint8 j = 0; j < target_cnt; j++) {
+                if (target_used[j]) continue;
+                uint16 d = (uint16)(abs((int)boxes[i].row - (int)targets[j].row)
+                                  + abs((int)boxes[i].col - (int)targets[j].col));
+                if (d < best_d) { best_d = d; best_j = j; }
+            }
+            if (best_j == 0xFF) break;
+            target_used[best_j] = 1;
+            pairs[pair_cnt].box_pos    = boxes[i];
+            pairs[pair_cnt].target_pos = targets[best_j];
+            pair_cnt++;
+        }
+    }
+
+    if (pair_cnt == 0) { push_plan_fail_reason = 4; return 0; }
+
+    // player 直接使用传入的正确位置 (已修复 saved_working_map 中的 @)
+    GridPos_t player = player_pos;
+
+    // ==== 4. 曼哈顿贪心排序 pairs (scout_items 中箱子和目标是混排的) ====
+    //     plan_scout_order 优化的 TSP 顺序是箱+目标混排, 箱子间的相对顺序不一定最优
+    //     用曼哈顿距离贪心排序: 每次选离当前位置最近的箱子先推
+    {
+        uint8 visited[16] = {0};
+        BoxTargetPair sorted_pairs[16];
+        uint8 sorted_cnt = 0;
+        GridPos_t cur = player;
+
+        for (uint8 round = 0; round < pair_cnt; round++) {
+            uint8 best_i = 0xFF;
+            uint16 best_d = 0xFFFF;
+            for (uint8 i = 0; i < pair_cnt; i++) {
+                if (visited[i]) continue;
+                uint16 d = (uint16)(abs((int)cur.row - (int)pairs[i].box_pos.row)
+                                  + abs((int)cur.col - (int)pairs[i].box_pos.col));
+                if (d < best_d) { best_d = d; best_i = i; }
+            }
+            if (best_i == 0xFF) break;
+            visited[best_i] = 1;
+            sorted_pairs[sorted_cnt++] = pairs[best_i];
+            // 预估推完后车停在目标点附近
+            cur = pairs[best_i].target_pos;
+        }
+        memcpy(pairs, sorted_pairs, pair_cnt * sizeof(BoxTargetPair));
+    }
+
+    // ==== 5. 记录路径 + 执行推箱子 ====
+    plan_raw_count = 0;
+    memset(plan_raw_path, 0, sizeof(plan_raw_path));
+    plan_record_pos(player.row, player.col);
+
     {
         CarMoveResult final_result;
         memset(&final_result, 0, sizeof(CarMoveResult));
@@ -1959,7 +2500,7 @@ uint8 push_box_plan_from_scout(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *i
         plan_record_segments(&final_result, &player.row, &player.col);
     }
 
-    // ==== 5. 输出 → Global_Nav_Path ====
+    // ==== 6. 输出 → Global_Nav_Path ====
     plan_flush_to_nav_path();
 
     if (Global_Nav_Path.count == 0) { push_plan_fail_reason = 7; return 0; }

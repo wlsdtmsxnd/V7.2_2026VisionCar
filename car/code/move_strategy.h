@@ -100,8 +100,9 @@ uint8 plan_navigation_on_global_map(int8 start_row,
 // push_box — 推箱子求解器 (融合自 Astar_test)
 // ==========================================
 
-#define BOMB_CHAR '*'
+#define BOMB_CHAR MAP_CELL_BOMB
 #define MAX_PATTERN 10
+#define MAX_DUP_PER_ID 8    // 🔴 同ID最多允许的箱子/目标重复数
 #define DIR_UP    0
 #define DIR_DOWN  1
 #define DIR_LEFT  2
@@ -124,12 +125,19 @@ typedef struct {
     uint8 valid;            // 1=已识别
 } ScoutItem_t;
 
-// ---- 侦查结果 (内部使用, 保留兼容) ----
+// ---- 侦查结果 (内部使用) ----
+// 🔴 改: 每个ID支持多个箱子/目标点 (自由配对)
+//          boxes[id][k] / targets[id][k], box_count[id] / target_count[id]
+//          未识别/无效ID进入 unknown_*，用于唯一剩余自动配对
 typedef struct {
-    GridPos_t boxes  [MAX_PATTERN + 1];
-    GridPos_t targets[MAX_PATTERN + 1];
-    uint8 box_found  [MAX_PATTERN + 1];
-    uint8 target_found[MAX_PATTERN + 1];
+    GridPos_t boxes  [MAX_PATTERN + 1][MAX_DUP_PER_ID];
+    GridPos_t targets[MAX_PATTERN + 1][MAX_DUP_PER_ID];
+    uint8 box_count   [MAX_PATTERN + 1];
+    uint8 target_count[MAX_PATTERN + 1];
+    GridPos_t unknown_boxes[MAX_DUP_PER_ID];
+    GridPos_t unknown_targets[MAX_DUP_PER_ID];
+    uint8 unknown_box_count;
+    uint8 unknown_target_count;
 } ScannedResult;
 
 // ---- 推箱子 A* 状态 ----
@@ -184,7 +192,8 @@ void  bomb_explode(char map[MAP_ROWS][MAP_COLS], uint8 row, uint8 col);
 uint8 scout_accept_number(uint8 raw, uint8 is_box, uint8 *out_id);
 
 // ---- 推箱子规划失败诊断 ----
-extern uint8  push_plan_fail_reason;        // 0=无失败, 1~7 对应 push_box_plan_from_scout 中 return 0 位置
+extern uint8  push_plan_fail_reason;        // 0=无失败, 1~8 对应 push_box_plan_from_scout 中 return 0 位置
+                                             //   8=剩余箱子/目标无法唯一自动配对
 extern uint16 push_plan_box_mask;           // 有效箱子 ID 位掩码 (bit 0~9)
 extern uint16 push_plan_target_mask;        // 有效目标 ID 位掩码 (bit 0~9)
 extern uint8  push_plan_valid_box_count;    // VB: 有效箱子数量
@@ -192,7 +201,7 @@ extern uint8  push_plan_valid_target_count; // VT: 有效目标数量
 extern uint8  push_plan_pair_count;         // PC: 可配对数量 (BM & TM 中相同 ID 数量)
 
 // ---- 配对 ----
-uint8 build_correct_pairs(ScannedResult *result, BoxTargetPair *pairs);
+uint8 build_correct_pairs(ScannedResult *result, BoxTargetPair *pairs, uint8 max_pairs);
 
 // ---- 推箱子主流程 ----
 uint8 box_push_main_with_pairs(char map[MAP_ROWS][MAP_COLS], char working_map[MAP_ROWS][MAP_COLS],
@@ -214,6 +223,16 @@ uint8 plan_scout_path(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *items, uin
 // 输出: Global_Nav_Path (推箱子路点序列)
 // 返回: 1=成功, 0=失败
 uint8 push_box_plan_from_scout(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *items, uint8 item_cnt);
+
+// 🔴 无图案快速推箱子: 贪心最近邻指派 + 最近邻排序 + 逐对推箱
+// 前提: plan_scout_path 已执行 (saved_working_map / saved_origin_pos 已保存)
+//       scout_items 中有所有箱子/目标点位置 (is_box/object_pos)
+//       无需 valid/id (无图案无法识别)
+// ⚠️ 无路径冲突检测, generate_sub_map_from_map 保留其他目标为平地,
+//    上位机可能因箱子经过非配对目标而误匹配 —— 已知 bug
+// player_pos: 21 触发时车实际所在的 grid 坐标 (替代 saved_working_map 中可能错位的 @)
+// 返回: 1=成功, 0=失败 (push_plan_fail_reason 编码失败原因)
+uint8 fast_push_plan(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *items, uint8 item_cnt, GridPos_t player_pos);
 
 // ---- 兼容旧接口: 对摄像头地图进行推箱子路径规划 (内部保留, 不推荐新代码使用) ----
 // 输入: cam_map = 12×16 grid_map

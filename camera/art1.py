@@ -68,6 +68,14 @@ CAR_BLOB_MAX_PIXELS = 250
 CAR_PAIR_MAX_DISTANCE = 20.0
 
 
+# ============ 🔴🔴🔴 修改 2026-06-10 恢复三状态 🔴🔴🔴 ============
+# 改动说明: 恢复 IDLE 状态, 初始 = IDLE (上电静默)
+#           IDLE: 不发送任何帧, 只做 sensor.snapshot()
+#           '%' → SEND_MAP, '&' → SEND_POS, 无命令则保持当前状态
+#           主板 KEY4 → '&' 后才进入 SEND_POS, 避免上电无意义坐标流
+# 主板适配: art_uart.c uart1_mode=SUSPEND, car_control.c KEY4→PREPARE_START
+# ============ 🔴🔴🔴 修改结束 🔴🔴🔴 ============
+
 # ========================= 摄像头状态 =========================
 class CamState:
     IDLE = 0
@@ -320,11 +328,11 @@ def main():
     sensor.set_auto_gain(False)
     sensor.set_auto_whitebal(False)
 
+    # 🔴 上电静默 — KEY4 后主板发送 '&' 才进入 SEND_POS
     current_state = CamState.IDLE
     last_pos_send_ms = 0
     last_sent_pos = None
     print_divider = 0
-    position_mode_locked = False
     map_cmd_total = 0
     pos_cmd_total = 0
 
@@ -336,25 +344,19 @@ def main():
         want_map = map_cmd_count > 0
         want_pos = pos_cmd_count > 0
 
-        if want_pos:
-            # 若同一批 UART 数据里同时有 '%' 和 '&'，说明主板已确认地图。
-            # 这里让 '&' 优先，避免旧的重发 '%' 把坐标模式冲掉。
-            position_mode_locked = True
-            current_state = CamState.SEND_POS
-        elif want_map and not position_mode_locked:
+        # 🔴 '%' 和 '&' 同级 — 哪个先到就切哪个模式
+        if want_map:
             current_state = CamState.SEND_MAP
+        elif want_pos:
+            current_state = CamState.SEND_POS
 
         img = sensor.snapshot()
         frame_state = current_state
         car_pose = None
         grid_map = None
 
-        car_pose = find_car_pose(img)
-
-        if frame_state == CamState.IDLE:
-            grid_map = build_grid_map(img, car_pose)
-
         if frame_state == CamState.SEND_MAP:
+            car_pose = find_car_pose(img)
             grid_map = build_grid_map(img, car_pose)
 
             # 收到 '%' 后持续发送当前识别矩阵。
@@ -362,6 +364,7 @@ def main():
             send_map_frame(grid_map)
 
         elif frame_state == CamState.SEND_POS:
+            car_pose = find_car_pose(img)
             now_ms = time.ticks_ms()
             if car_pose:
                 if time.ticks_diff(now_ms, last_pos_send_ms) >= POS_SEND_INTERVAL_MS:
@@ -371,10 +374,17 @@ def main():
                         last_sent_pos = current_pos
                         last_pos_send_ms = now_ms
 
-        if DEBUG_DRAW_ENABLE and (frame_state != CamState.SEND_POS or DEBUG_DRAW_IN_POS):
+        else:
+            # IDLE — 上电静默, sensor.snapshot() 保持管线运行, 不做识别/不发帧/不打印
+            pass
+
+        # debug — IDLE 下全部跳过
+        if DEBUG_DRAW_ENABLE and frame_state != CamState.IDLE \
+                and (frame_state != CamState.SEND_POS or DEBUG_DRAW_IN_POS):
             draw_debug_overlay(img, grid_map, car_pose)
 
-        if DEBUG_PRINT_ENABLE and (frame_state != CamState.SEND_POS or DEBUG_PRINT_IN_POS):
+        if DEBUG_PRINT_ENABLE and frame_state != CamState.IDLE \
+                and (frame_state != CamState.SEND_POS or DEBUG_PRINT_IN_POS):
             print_divider += 1
             if print_divider >= 10:
                 print_divider = 0

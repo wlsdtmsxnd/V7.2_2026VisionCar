@@ -121,8 +121,9 @@ static uint16 map_cell_color(uint8 ch)
         case '$':  return RGB565_YELLOW;         // 箱子
         case '@':  return RGB565_GREEN;          // 起点
         case '.':  return RGB565_BLUE;           // 终点
-        case '?':  return MAP_COLOR_UNKNOWN;     // 未知
-        default:   return RGB565_BLACK;          // 其他
+        case '?':            return MAP_COLOR_UNKNOWN;     // 未知
+        case MAP_CELL_BOMB:  return RGB565_RED;            // 炸弹
+        default:             return RGB565_BLACK;          // 其他
     }
 }
 
@@ -309,6 +310,49 @@ static uint8 get_car_cell(uint8 *row, uint8 *col)
 }
 
 // ==========================================
+// 函数名称：show_id_or_dash
+// 函数功能：显示识别 ID 或 "--" (0xFF=未识别)
+// ==========================================
+static void show_id_or_dash(uint16 x, uint16 y, uint8 id)
+{
+    if (id == 0xFF) {
+        ips200_show_string(x, y, "--");
+    } else {
+        ips200_show_int(x, y, id, 2);
+    }
+}
+
+// ==========================================
+// 函数名称：get_scout_ids
+// 函数功能：从 scout_items[] 中提取前 3 个箱子/目标点的识别 ID
+//           ID 不足时填 0xFF
+// ==========================================
+static void get_scout_ids(uint8 out_box_ids[3], uint8 out_target_ids[3],
+                          uint8 *out_box_count, uint8 *out_target_count)
+{
+    uint8 i;
+    uint8 bc = 0, tc = 0;
+
+    for (i = 0; i < 3; i++) {
+        out_box_ids[i]    = 0xFF;
+        out_target_ids[i] = 0xFF;
+    }
+
+    for (i = 0; i < scout_item_count && (bc < 3 || tc < 3); i++) {
+        if (!scout_items[i].valid) continue;
+
+        if (scout_items[i].is_box && bc < 3) {
+            out_box_ids[bc++] = scout_items[i].id;
+        } else if (!scout_items[i].is_box && tc < 3) {
+            out_target_ids[tc++] = scout_items[i].id;
+        }
+    }
+
+    *out_box_count    = bc;
+    *out_target_count = tc;
+}
+
+// ==========================================
 // 函数名称：draw_map_info
 // 函数功能：绘制地图页的信息面板 (侦察卡点诊断)
 //           Y=0:    状态概览
@@ -330,10 +374,13 @@ static void draw_map_info(void)
     ips200_show_int(160, 0, action_state, 1);
 
     // ---- 安全取值 (防越界) ----
-    uint8  si_has = (scout_current_idx < scout_item_count) ? 1 : 0;
-    uint8  si_id  = si_has ? scout_items[scout_current_idx].id : 0xFF;
     float  wp_yaw = (Global_Nav_Path.count > 0 && Nav_Curr_Waypoint < Global_Nav_Path.count)
                     ? Global_Nav_Path.points[Nav_Curr_Waypoint].target_yaw : -1.0f;
+
+    // ---- 侦察ID收集 (箱子/目标点) ----
+    uint8 scout_box_ids[3], scout_target_ids[3];
+    uint8 scout_box_cnt, scout_target_cnt;
+    get_scout_ids(scout_box_ids, scout_target_ids, &scout_box_cnt, &scout_target_cnt);
 
     // ---- 行1 Y=208: F/E/A/SW ----
     ips200_show_string(0, 208, "F:");
@@ -373,21 +420,33 @@ static void draw_map_info(void)
     ips200_show_string(168, 256, "PF:");
     ips200_show_int(192, 256, push_plan_fail_reason, 1);
 
-    // ---- 行5 Y=272: U4/ID ----
-    ips200_show_string(0, 272, "U4:");
-    ips200_show_int(24, 272, uart4_received_number, 3);
-    ips200_show_string(72, 272, "ID:");
-    ips200_show_int(96, 272, si_id, 3);
+    // ---- 行5 Y=272: 箱子识别ID (B0~B2) ----
+    {
+        uint8 j;
+        ips200_show_string(0, 272, "BOX:");
+        for (j = 0; j < 3; j++) {
+            show_id_or_dash(40 + j * 40, 272, scout_box_ids[j]);
+        }
+    }
 
-    // ---- 行6 Y=288: VB/VT/PC (侦察诊断) ----
-    ips200_show_string(0, 288, "VB:");
-    ips200_show_int(24, 288, push_plan_valid_box_count, 2);
-    ips200_show_string(56, 288, "VT:");
-    ips200_show_int(80, 288, push_plan_valid_target_count, 2);
-    ips200_show_string(112, 288, "PC:");
-    ips200_show_int(136, 288, push_plan_pair_count, 2);
+    // ---- 行6 Y=288: 目标识别ID (T0~T2) ----
+    {
+        uint8 j;
+        ips200_show_string(0, 288, "TGT:");
+        for (j = 0; j < 3; j++) {
+            show_id_or_dash(40 + j * 40, 288, scout_target_ids[j]);
+        }
+    }
 
-    // ---- 行7 Y=304: (保留) ----
+    // ---- 行7 Y=304: VB/VT/PC/U4 ----
+    ips200_show_string(0, 304, "VB:");
+    ips200_show_int(24, 304, push_plan_valid_box_count, 2);
+    ips200_show_string(56, 304, "VT:");
+    ips200_show_int(80, 304, push_plan_valid_target_count, 2);
+    ips200_show_string(112, 304, "PC:");
+    ips200_show_int(136, 304, push_plan_pair_count, 2);
+    ips200_show_string(168, 304, "U4:");
+    ips200_show_int(192, 304, uart4_received_number, 3);
 }
 
 // ==========================================

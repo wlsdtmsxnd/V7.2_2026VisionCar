@@ -4,10 +4,7 @@
 // ==========================================
 // 串口协议参数
 // ==========================================
-#define MAP_CONFIRM_SKIP_FRAMES 2u      // 地图确认需跳过的帧数 (防首帧不完整)
-#define VISION_POS_SMALL_DEADBAND_PX 2u // 位置微小抖动死区 (像素)
-#define VISION_POS_LARGE_JUMP_PX     30u // 位置跳变判定阈值 (像素)
-#define VISION_POS_JUMP_CONFIRM_PX   5u  // 跳变确认容差 (像素)
+#define MAP_CONFIRM_SKIP_FRAMES 8u      // 地图确认需跳过的帧数 (防首帧不完整)
 
 // ==========================================
 // 视觉位置数据 (OpenMV → 底盘)
@@ -30,9 +27,9 @@ volatile uint8 vision_map_retry_count = 0;       // 地图重试计数
 // ==========================================
 // 地图空洞与接收统计
 // ==========================================
-volatile uint8 map_hole[MAP_ROWS][MAP_COLS] = {0}; // 空洞标记 (1=该格为 '?')
-volatile uint16 hole_count = 0;                    // 当前帧空洞数 (本帧 '?' 数量, 诊断用)
-volatile uint16 persistent_hole_count = 0;         // 累积未填充格子数 (跨帧持久, 0=全部填充完毕)
+volatile uint8 map_hole[MAP_ROWS][MAP_COLS] = {0}; // 1=该格尚未收到过有效的非'?'识别结果
+volatile uint16 hole_count = 0;                    // 当前帧 '?' 数量，仅用于诊断显示
+volatile uint16 persistent_hole_count = 0;         // 跨帧仍未完成识别的格子数，0=地图识别完成，可用于规划
 volatile uint16 vision_map_rx_cell_count = 0;      // 接收格子累计
 volatile uint16 vision_map_last_cell_count = 0;    // 上帧格子数
 volatile uint16 vision_map_last_hole_count = 0;    // 上帧空洞数
@@ -99,64 +96,6 @@ static uint8 rx_row = 0;                      // 当前接收行
 static uint8 rx_col = 0;                      // 当前接收列
 static uint8 pos_buffer[4];                   // 位置帧数据缓冲 [XH, XL, YH, YL]
 static volatile uint8 map_request_sent = 0;   // 地图请求已发送标志
-static uint8 vision_pos_has_valid = 0;        // 已有有效视觉位置
-static uint8 vision_pos_has_pending_jump = 0; // 存在待确认跳变
-static uint16 vision_pos_pending_x = 0;       // 待确认跳变 X
-static uint16 vision_pos_pending_y = 0;       // 待确认跳变 Y
-
-// ==========================================
-// 函数名称：abs_diff_u16
-// ==========================================
-static uint16 abs_diff_u16(uint16 a, uint16 b)
-{
-    return (a > b) ? (a - b) : (b - a);
-}
-
-// ==========================================
-// 函数名称：max_diff_pos
-// ==========================================
-static uint16 max_diff_pos(uint16 x1, uint16 y1, uint16 x2, uint16 y2)
-{
-    uint16 dx = abs_diff_u16(x1, x2);
-    uint16 dy = abs_diff_u16(y1, y2);
-    return (dx > dy) ? dx : dy;
-}
-
-// ==========================================
-// 函数名称：vision_pos_should_accept
-// ==========================================
-static uint8 vision_pos_should_accept(uint16 raw_x, uint16 raw_y)
-{
-    uint16 delta;
-
-    if (!vision_pos_has_valid) return 1;
-
-    delta = max_diff_pos(raw_x, raw_y, Vision_Pos_X, Vision_Pos_Y);
-    if (delta <= VISION_POS_SMALL_DEADBAND_PX)
-    {
-        vision_pos_has_pending_jump = 0;
-        vision_pos_small_ignore_count++;
-        return 0;
-    }
-
-    if (delta >= VISION_POS_LARGE_JUMP_PX)
-    {
-        if (vision_pos_has_pending_jump &&
-            max_diff_pos(raw_x, raw_y, vision_pos_pending_x, vision_pos_pending_y) <= VISION_POS_JUMP_CONFIRM_PX)
-        {
-            vision_pos_has_pending_jump = 0;
-            return 1;
-        }
-        vision_pos_pending_x = raw_x;
-        vision_pos_pending_y = raw_y;
-        vision_pos_has_pending_jump = 1;
-        vision_pos_jump_ignore_count++;
-        return 0;
-    }
-
-    vision_pos_has_pending_jump = 0;
-    return 1;
-}
 
 // ==========================================
 // 函数名称：uart1_reset_parser
@@ -199,13 +138,12 @@ static void uart1_reset_map_session(void)
     Vision_Raw_Pos_X = 0;
     Vision_Raw_Pos_Y = 0;
     Vision_Last_Update_Time = 0;
-    vision_pos_has_valid = 0;
-    vision_pos_has_pending_jump = 0;
     vision_pos_ready = 0;
     buzzer_flag = 0;
     vision_map_ready = 0;
     vision_map_failed = 0;
-    memset((uint8 *)map_hole, 1, sizeof(map_hole)); 
+    map_init();  // 🔴 清空旧地图，避免上一轮残留影响显示
+    memset((uint8 *)map_hole, 1, sizeof(map_hole));
     persistent_hole_count = MAP_ROWS * MAP_COLS;    
     uart1_reset_parser();
 }
@@ -250,7 +188,7 @@ void vision_uart_enable_position_rx(uint8 enable)
     uart1_reset_parser();
     vision_pos_ready = 0;
     uart1_mode = enable ? UART1_MODE_POS : UART1_MODE_SUSPEND;
-    if (enable) uart1_send_and(); 
+    if (enable) uart1_send_and();
 }
 
 uint8 vision_uart_consume_map_ready(void)
@@ -313,7 +251,7 @@ static void uart1_finish_map_frame(void)
 static uint8 uart1_is_map_cell(uint8 data)
 {
     return (data == '#' || data == '@' || data == '$' ||
-            data == '.' || data == '-' || data == '?' || data == '*');
+            data == '.' || data == '-' || data == '?' || data == MAP_CELL_BOMB);
 }
 
 static void uart1_handle_map_byte(uint8 data)
@@ -332,14 +270,28 @@ static void uart1_handle_map_byte(uint8 data)
         return;
     }
 
-    if (data == '?') hole_count++;
-
-    // 统一写入全量数据，并一键清除空洞状态，剥离分支冗余
-    map_set_grid(rx_row, rx_col, data);
-    if (map_hole[rx_row][rx_col] == 1)
+    if (data == '?')
     {
-        map_hole[rx_row][rx_col] = 0;
-        persistent_hole_count--;
+        hole_count++;
+
+        // '?' 只表示该格本帧未识别成功。
+        // 如果该格从未收到过有效结果，可以显示为 '?'。
+        // 如果之前已经识别成功，不能用 '?' 覆盖历史有效格子。
+        if (map_hole[rx_row][rx_col] == 1)
+        {
+            map_set_grid(rx_row, rx_col, '?');
+        }
+    }
+    else
+    {
+        // 非 '?' 才是真正有效的地图识别结果。
+        map_set_grid(rx_row, rx_col, data);
+
+        if (map_hole[rx_row][rx_col] == 1)
+        {
+            map_hole[rx_row][rx_col] = 0;
+            persistent_hole_count--;
+        }
     }
 
     vision_map_rx_cell_count++;
@@ -369,15 +321,12 @@ static void uart1_handle_pos_byte(uint8 data)
         Vision_Raw_Pos_Y = (uint16)((pos_buffer[2] << 8) | pos_buffer[3]);
         vision_pos_frame_count++;
 
-        if (vision_pos_should_accept(Vision_Raw_Pos_X, Vision_Raw_Pos_Y))
-        {
-            Vision_Pos_X = Vision_Raw_Pos_X;
-            Vision_Pos_Y = Vision_Raw_Pos_Y;
-            Vision_Last_Update_Time = System_Run_Ms;
-            vision_pos_has_valid = 1;
-            vision_pos_ready = 1;
-            vision_pos_accept_count++;
-        }
+        // 🔴 直接接受原始坐标, 不做过滤 (过滤交给上层投票)
+        Vision_Pos_X = Vision_Raw_Pos_X;
+        Vision_Pos_Y = Vision_Raw_Pos_Y;
+        Vision_Last_Update_Time = System_Run_Ms;
+        vision_pos_ready = 1;
+        vision_pos_accept_count++;
     }
     else
     {
@@ -461,7 +410,7 @@ void my_uart4_callback(void)
     static uint8 rx_value = 0;
     static uint8 has_digit = 0;
 
-    // 保留透传逻辑前提下的状态机解析
+    // 🔴 ISR极简原则: 只做字节读入+状态机解析，不做FIFO/透传/阻塞发送
     if (uart_query_byte(UART_4, &uart4_data) != 0)
     {
         // 🔴 物理层统计 (每收到一个字节就更新)
@@ -469,8 +418,8 @@ void my_uart4_callback(void)
         uart4_last_byte = uart4_data;
         uart4_last_rx_time = System_Run_Ms;
 
-        // 透传队列写入
-        fifo_write_buffer(&uart4_data_fifo, &uart4_data, 1);
+        // 透传队列写入 — 已禁用 (ISR内不应做FIFO操作，且DEBUG_UART_INDEX=UART_1会污染ART1摄像头协议)
+        // fifo_write_buffer(&uart4_data_fifo, &uart4_data, 1);
 
         if (rx_state == 0)
         {
@@ -519,13 +468,13 @@ void my_uart4_callback(void)
         }
     }
 
-    // 执行透传
-    fifo4_data_count = fifo_used(&uart4_data_fifo);
-    if(fifo4_data_count != 0)
-    {
-        fifo_read_buffer(&uart4_data_fifo, fifo4_get_data, &fifo4_data_count, FIFO_READ_AND_CLEAN);
-        uart_write_buffer(DEBUG_UART_INDEX, fifo4_get_data, fifo4_data_count);
-    }
+    // 透传已禁用 — 原代码阻塞写入 UART_1 (DEBUG_UART_INDEX), 会污染ART1摄像头协议
+    // fifo4_data_count = fifo_used(&uart4_data_fifo);
+    // if(fifo4_data_count != 0)
+    // {
+    //     fifo_read_buffer(&uart4_data_fifo, fifo4_get_data, &fifo4_data_count, FIFO_READ_AND_CLEAN);
+    //     uart_write_buffer(DEBUG_UART_INDEX, fifo4_get_data, fifo4_data_count);
+    // }
 }
 
 // ==========================================

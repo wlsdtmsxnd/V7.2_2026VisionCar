@@ -38,8 +38,8 @@ void LPUART1_IRQHandler(void)
     #if DEBUG_UART_USE_INTERRUPT
         debug_interrupr_handler();
     #endif
-    }
         my_uart1_callback();
+    }
     LPUART_ClearStatusFlags(LPUART1, kLPUART_RxOverrunFlag);
 }
 
@@ -67,12 +67,9 @@ void LPUART4_IRQHandler(void)
 {
     if(kLPUART_RxDataRegFullFlag & LPUART_GetStatusFlags(LPUART4))
     {
-        flexio_camera_uart_handler();
-        
-        gnss_uart_callback();
-		my_uart4_callback();
+        my_uart4_callback();
     }
-        
+
     LPUART_ClearStatusFlags(LPUART4, kLPUART_RxOverrunFlag);
 }
 
