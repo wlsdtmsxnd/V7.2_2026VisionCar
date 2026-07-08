@@ -284,17 +284,20 @@ static void scout_scan_poll(void) {
         uint8 raw = uart4_received_number;
         uart4_received_number = 0xFF;
 
-        // 🔴🔴🔴 21 = 无图案 → 跳过所有剩余侦察 → 匈牙利快速推箱子 🔴🔴🔴
-        // 检测在投票之前 — 21不进入投票容器, 避免污染
+        // 🔴 21 = 当前点未识别 → 标记无效, 继续下一个侦察点
         if (raw == 21) {
-            // 🔴 保存当前车位 (grid坐标) → fast_push_plan 的起点
-            g_fast_push_player = scout_items[scout_current_idx].scan_pos;
-            scout_no_pattern_mode = 1;
-            scout_current_idx = scout_item_count;            // 强制定为"全部完成"
-            Nav_Curr_Waypoint = Global_Nav_Path.count;      // 满足 EXEC_SCOUT 完成条件
-            scout_wait_scan = 0;                             // 解除 move_state_machine 阻塞
+            scout_items[scout_current_idx].id = 0xFF;
+            scout_items[scout_current_idx].valid = 0;
+            scout_current_idx++;
+
+            scout_uart4_vote_reset();
+            scout_uart4_voted_raw = 0xFF;
+            uart4_received_number = 0xFF;
             scout_scan_timeout = 0;
-            action_state = 0;                                // IDLE (主循环完成判断需要==0)
+            scout_wait_scan = 0;
+
+            Nav_Curr_Waypoint++;
+            action_state = 1;
             return;
         }
 
@@ -333,14 +336,21 @@ static void scout_scan_poll(void) {
         return;
     }
 
-    // 超时保护: 3秒无数据 → 跳过当前侦察点
+    // 超时保护: 超时 → 标记未识别, 继续下一个侦察点
     scout_scan_timeout++;
     if (scout_scan_timeout >= SCOUT_SCAN_TIMEOUT) {
+        scout_items[scout_current_idx].id = 0xFF;
+        scout_items[scout_current_idx].valid = 0;
+
         scout_wait_scan = 0;
         scout_scan_timeout = 0;
+        scout_uart4_vote_reset();
+        scout_uart4_voted_raw = 0xFF;
+        uart4_received_number = 0xFF;
+
         scout_current_idx++;
         Nav_Curr_Waypoint++;
-        action_state = 1;  // 超时跳过, 继续下一个
+        action_state = 1;
     }
 }
 
@@ -1214,7 +1224,6 @@ void car_control_main_task(void)
             scout_item_count = 0;
             scout_scan_timeout = 0;
             scout_uart4_voted_raw = 0xFF;
-            scout_no_pattern_mode = 0;   // 🔴 复位快速推送标志
             vision_snapshot_count = 0;
             vision_snapshot_cooldown = 0;
 
@@ -1298,12 +1307,7 @@ void car_control_main_task(void)
                 scout_active = 0;
                 scout_wait_scan = 0;
 
-                // 🔴🔴🔴 第一个侦察点即收到21号 → 匈牙利快速推箱子
-                if (scout_no_pattern_mode) {
-                    car_flow_state = CAR_FLOW_PLAN_FAST_PUSH;
-                } else {
-                    car_flow_state = CAR_FLOW_PLAN_PUSH;
-                }
+                car_flow_state = CAR_FLOW_PLAN_PUSH;
             }
             break;
 
@@ -1316,27 +1320,6 @@ void car_control_main_task(void)
             {
                 car_flow_state = CAR_FLOW_EXEC_PUSH;
                 execute_global_path();          // 启动推箱子路点执行
-            }
-            else
-            {
-                car_flow_state = CAR_FLOW_ERROR;
-                car_error_code = CAR_ERROR_PLAN_FAILED;
-                Run = 0;
-            }
-            break;
-        }
-
-        // ========================================
-        // 🔴🔴🔴 阶段4B: 无图案快速推箱子 (匈牙利指派 + 最近邻排序) 🔴🔴🔴
-        // 仅在 scout_no_pattern_mode==1 时进入
-        // 输出 Global_Nav_Path → 与正常流程汇合到 EXEC_PUSH
-        // ========================================
-        case CAR_FLOW_PLAN_FAST_PUSH:
-        {
-            if (fast_push_plan(grid_map, scout_items, scout_item_count, g_fast_push_player))
-            {
-                car_flow_state = CAR_FLOW_EXEC_PUSH;
-                execute_global_path();          // 启动推箱子路点执行 (与正常流程汇合)
             }
             else
             {
