@@ -13,6 +13,7 @@
 #include "art_uart.h"
 #include "map_unify.h"
 #include "wireless_uart.h"
+#include "motor_control.h"
 #include "encoder.h"
 #include "beep.h"
 #include "motor.h"
@@ -108,9 +109,10 @@ static uint8 key_short_pressed(key_index_enum key)
 // ==========================================
 // key_execute — 按键响应分发
 // KEY_1: 翻页 (Page 1↔2 循环)
-// KEY_2: Target_Pos_X 调节 → 触发 moving_position (步长 0.2m, 0~3.0m)
-// KEY_3: Target_Pos_Y 调节 → 触发 moving_position (步长 0.2m, 0~3.0m)
+// KEY_2: Page1=Target_Pos_X调节 / Page2=视觉快照使能切换
+// KEY_3: Page1=电机测试模式循环(0→1→2→0) / Page2=Target_Pos_Y调节
 // KEY_4: 发车 (Run=1) — 仅启动, 不停车
+// 电机测试模式: 0=正常PID, 1=直驱(Ch0~3), 2=PID跟随(Ch4~7)
 // ==========================================
 void key_execute(void)
 {
@@ -132,8 +134,12 @@ void key_execute(void)
         Vision_Trim_Enable = !Vision_Trim_Enable;  // 视觉快照使能切换
     }
 
-    // ---- KEY_3: Target_Pos_Y 调节 → move_to_position (步长 0.2m, 0~3.0m) ----
-    if (key_short_pressed(KEY_3) && (Page == DISPLAY_PAGE_STATUS || Page == DISPLAY_PAGE_MAP))
+    // ---- KEY_3: Page1=电机测试模式循环 / Page2=Target_Pos_Y调节 ----
+    if (key_short_pressed(KEY_3) && Page == DISPLAY_PAGE_STATUS)
+    {
+        Motor_Test_Mode = (Motor_Test_Mode + 1) % 3;   // 0→1→2→0
+    }
+    if (key_short_pressed(KEY_3) && Page == DISPLAY_PAGE_MAP)
     {
         Target_Pos_Y += 0.2f;
         if (Target_Pos_Y > 3.0f) Target_Pos_Y = 0.0f;
@@ -391,7 +397,7 @@ int main(void)
     my_encoder_init();                     // 四路编码器 (QTIMER)
     my_uart_init();                        // UART1(摄像头) + UART4(无线)
     my_ips200_init();                      // IPS200 调试屏 (SPI)
-//  my_wireless_uart_init();               // 无线调试/虚拟示波器 (按需)
+    my_wireless_uart_init();               // 无线调试/虚拟示波器: 4路编码器+4路PWM
 
     system_delay_ms(500);                  // 等待传感器稳定
     imu_gyroOffset_init();                 // 陀螺仪零偏校准 (静止)
@@ -421,13 +427,13 @@ int main(void)
         key_task();                       // 按键扫描与响应
         beep_run();                       // 蜂鸣器状态机
         ips200_show();                    // IPS200 调试显示刷新
-//      wireless_turn_para();             // 无线调参 (按需)
+        wireless_turn_para();             // 无线调参: Ch0~3四轮PWM, Ch7模式开关
 
-        // 虚拟示波器 — 20ms 周期发送 (按需启用)
-//      if(System_Run_Ms - Last_Oscilloscope_Time >= 20)
-//      {
-//          Last_Oscilloscope_Time = System_Run_Ms;
-//          wireless_uart_update();
-//      }
+        // 虚拟示波器 — 20ms 周期发送: 4路编码器 + 4路PWM
+        if(System_Run_Ms - Last_Oscilloscope_Time >= 20)
+        {
+            Last_Oscilloscope_Time = System_Run_Ms;
+            wireless_uart_update();
+        }
     }
 }

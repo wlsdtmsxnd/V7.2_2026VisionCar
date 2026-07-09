@@ -6,27 +6,27 @@
 // ==========================================
 // 电机引脚定义 — 四个麦克纳姆轮的电机接口
 // ==========================================
-#define MOTOR1_DIR               (C7 )             // 电机1 方向引脚 (左后轮)
-#define MOTOR1_PWM               (PWM2_MODULE0_CHA_C6) // 电机1 PWM 引脚
+#define MOTOR_LR_DIR               (C7 )             // 左后轮 方向引脚 (Left Rear)
+#define MOTOR_LR_PWM               (PWM2_MODULE0_CHA_C6) // 左后轮 PWM 引脚
 
-#define MOTOR2_DIR               (C9 )             // 电机2 方向引脚 (右后轮)
-#define MOTOR2_PWM               (PWM2_MODULE1_CHA_C8) // 电机2 PWM 引脚
+#define MOTOR_RR_DIR               (C9 )             // 右后轮 方向引脚 (Right Rear)
+#define MOTOR_RR_PWM               (PWM2_MODULE1_CHA_C8) // 右后轮 PWM 引脚
 
-#define MOTOR3_DIR               (D2 )             // 电机3 方向引脚 (右前轮)
-#define MOTOR3_PWM               (PWM2_MODULE3_CHB_D3) // 电机3 PWM 引脚
+#define MOTOR_RF_DIR               (D2 )             // 右前轮 方向引脚 (Right Front)
+#define MOTOR_RF_PWM               (PWM2_MODULE3_CHB_D3) // 右前轮 PWM 引脚
 
-#define MOTOR4_DIR               (C10 )             // 电机4 方向引脚 (左前轮)
-#define MOTOR4_PWM               (PWM2_MODULE2_CHB_C11) // 电机4 PWM 引脚
+#define MOTOR_LF_DIR               (C10 )             // 左前轮 方向引脚 (Left Front)
+#define MOTOR_LF_PWM               (PWM2_MODULE2_CHB_C11) // 左前轮 PWM 引脚
 
 // ==========================================
 // 电机编号枚举
 // ==========================================
 typedef enum
 {
-	MOTOR1 = 1, // 左后轮
-	MOTOR2,     // 右后轮
-	MOTOR3,     // 右前轮
-	MOTOR4      // 左前轮
+	MOTOR_LR = 1,   // 左后轮 (Left Rear)
+	MOTOR_RR,       // 右后轮 (Right Rear)
+	MOTOR_RF,       // 右前轮 (Right Front)
+	MOTOR_LF        // 左前轮 (Left Front)
 } motor_num_enum;
 
 // ==========================================
