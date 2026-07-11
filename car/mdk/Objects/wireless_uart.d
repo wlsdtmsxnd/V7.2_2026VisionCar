@@ -94,4 +94,4 @@
   ..\libraries\sdk\board\clock_config.h ..\code\my_ips200.h \
   ..\code\ips200.h ..\code\art_uart.h ..\code\map_unify.h \
   ..\code\car_control.h ..\code\move_strategy.h ..\code\encoder.h \
-  ..\code\filter.h
+  ..\code\filter.h ..\code\motor_control.h ..\code\imu.h ..\code\pid.h

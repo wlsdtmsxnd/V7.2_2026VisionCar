@@ -137,7 +137,7 @@ void key_execute(void)
     // ---- KEY_3: Page1=电机测试模式循环 / Page2=Target_Pos_Y调节 ----
     if (key_short_pressed(KEY_3) && Page == DISPLAY_PAGE_STATUS)
     {
-        Motor_Test_Mode = (Motor_Test_Mode + 1) % 3;   // 0→1→2→0
+        Motor_Test_Mode = (Motor_Test_Mode + 1) % 4;   // 0→1→2→3→0  (3=角速度环测试)
     }
     if (key_short_pressed(KEY_3) && Page == DISPLAY_PAGE_MAP)
     {
@@ -276,6 +276,10 @@ extern float IMU_Yaw_360;            // 包装航向角 [0, 360) (度)
 
 extern uint8 action_state;            // 动作子状态
 
+// ---- 角速度环测试 (Motor_Test_Mode==3) ----
+extern float IMU_Gyro_Z_deg_s;         // 瞬时角速度 (°/s, imu.c)
+extern PID_t gyro_pid;                 // 角速度内环 PID (imu.c)
+
 // ==========================================
 // ips200_show — IPS200 调试显示屏渲染 (人眼观察)
 // 240×320 竖屏, 8×16 默认字体
@@ -363,14 +367,28 @@ void ips200_show(void)
         ips200_show_string(0, 266, "Yaw:");
         ips200_show_float (40, 266, IMU_Yaw_360, 3, 2);
 
-        // 🔴 临时调试: 原始按键电平
-        ips200_show_string(0, 280, "K:");
-        ips200_show_int(16, 280, gpio_get_level(C15), 1);
-        ips200_show_int(32, 280, gpio_get_level(C14), 1);
-        ips200_show_int(48, 280, gpio_get_level(C13), 1);
-        ips200_show_int(64, 280, gpio_get_level(C12), 1);
+        // 🔴 角速度环测试模式3 — 实时数据显示
+        if (Motor_Test_Mode == 3) {
+            // Y=280: 目标 vs 实际角速度
+            ips200_show_string(0, 280, "Gyro T:");
+            ips200_show_float (56, 280, Motor_Test_PWM[MOTOR_LR_IDX], 3, 1);
+            ips200_show_string(112, 280, "A:");
+            ips200_show_float (128, 280, IMU_Gyro_Z_deg_s, 3, 1);
+            // Y=296: 误差 + PID输出
+            ips200_show_string(0, 296, "E:");
+            ips200_show_float (16, 296, gyro_pid.Error0, 3, 1);
+            ips200_show_string(72, 296, "Out:");
+            ips200_show_float (104, 296, gyro_pid.Out, 4, 1);
+        } else {
+            // 🔴 临时调试: 原始按键电平
+            ips200_show_string(0, 280, "K:");
+            ips200_show_int(16, 280, gpio_get_level(C15), 1);
+            ips200_show_int(32, 280, gpio_get_level(C14), 1);
+            ips200_show_int(48, 280, gpio_get_level(C13), 1);
+            ips200_show_int(64, 280, gpio_get_level(C12), 1);
 
-        ips200_show_string(56, 296, "[2]TPX [3]TPY [4]GO");
+            ips200_show_string(56, 296, "[2]TPX [3]TPY [4]GO");
+        }
     }
 
     ips200_show_map();
@@ -427,7 +445,7 @@ int main(void)
         key_task();                       // 按键扫描与响应
         beep_run();                       // 蜂鸣器状态机
         ips200_show();                    // IPS200 调试显示刷新
-        wireless_turn_para();             // 无线调参: Ch0~3四轮PWM, Ch7模式开关
+        wireless_turn_para();             // 无线调参 (角速度环测试用)
 
         // 虚拟示波器 — 20ms 周期发送: 4路编码器 + 4路PWM
         if(System_Run_Ms - Last_Oscilloscope_Time >= 20)

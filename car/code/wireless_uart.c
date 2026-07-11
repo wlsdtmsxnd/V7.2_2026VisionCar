@@ -4,6 +4,7 @@
 #include "map_unify.h"
 #include "encoder.h"
 #include "motor_control.h"
+#include "imu.h"
 
 
 // 定义虚拟示波器的通道数量 最大支持 8 通道
@@ -56,14 +57,31 @@ void my_wireless_uart_init(void)
 // ==========================================
 void wireless_uart_update(void)
 {
-    oscilloscope_buffer[0] = Filtered_Encoder[MOTOR_LR_IDX];
-    oscilloscope_buffer[1] = Filtered_Encoder[MOTOR_RR_IDX];
-    oscilloscope_buffer[2] = Filtered_Encoder[MOTOR_RF_IDX];
-    oscilloscope_buffer[3] = Filtered_Encoder[MOTOR_LF_IDX];
-    oscilloscope_buffer[4] = Motor_PWM_Out[MOTOR_LR_IDX];
-    oscilloscope_buffer[5] = Motor_PWM_Out[MOTOR_RR_IDX];
-    oscilloscope_buffer[6] = Motor_PWM_Out[MOTOR_RF_IDX];
-    oscilloscope_buffer[7] = Motor_PWM_Out[MOTOR_LF_IDX];
+    // 🔴 角速度环测试模式3: 示波器通道重映射
+    if (Motor_Test_Mode == 3) {
+        // Ch0: 目标角速度 (°/s)
+        oscilloscope_buffer[0] = Motor_Test_PWM[MOTOR_LR_IDX];
+        // Ch1: 实际角速度 (°/s) — IMU陀螺仪Z轴
+        oscilloscope_buffer[1] = IMU_Gyro_Z_deg_s;
+        // Ch2: gyro_pid 输出
+        oscilloscope_buffer[2] = gyro_pid.Out;
+        // Ch3: gyro_pid 当前误差
+        oscilloscope_buffer[3] = gyro_pid.Error0;
+        // Ch4~7: 四轮PWM输出 (保留, 观察速度环响应)
+        oscilloscope_buffer[4] = Motor_PWM_Out[MOTOR_LR_IDX];
+        oscilloscope_buffer[5] = Motor_PWM_Out[MOTOR_RR_IDX];
+        oscilloscope_buffer[6] = Motor_PWM_Out[MOTOR_RF_IDX];
+        oscilloscope_buffer[7] = Motor_PWM_Out[MOTOR_LF_IDX];
+    } else {
+        oscilloscope_buffer[0] = Filtered_Encoder[MOTOR_LR_IDX];
+        oscilloscope_buffer[1] = Filtered_Encoder[MOTOR_RR_IDX];
+        oscilloscope_buffer[2] = Filtered_Encoder[MOTOR_RF_IDX];
+        oscilloscope_buffer[3] = Filtered_Encoder[MOTOR_LF_IDX];
+        oscilloscope_buffer[4] = Motor_PWM_Out[MOTOR_LR_IDX];
+        oscilloscope_buffer[5] = Motor_PWM_Out[MOTOR_RR_IDX];
+        oscilloscope_buffer[6] = Motor_PWM_Out[MOTOR_RF_IDX];
+        oscilloscope_buffer[7] = Motor_PWM_Out[MOTOR_LF_IDX];
+    }
 
     seekfree_assistant_oscilloscope_send(&oscilloscope_config);
 }

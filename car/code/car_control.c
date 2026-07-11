@@ -114,6 +114,10 @@ extern float Filtered_Encoder[4];
 extern volatile uint8 beep_trigger;
 extern volatile uint8 beep_count;             // 多声蜂鸣计数
 
+// ---- 电机测试模式 (motor_control.c) ----
+extern uint8  Motor_Test_Mode;               // 0=正常, 1=直驱, 2=PID跟随, 3=角速度环测试
+extern float Motor_Test_PWM[4];              // 模式3: [LR]复用为角速度目标 (°/s)
+
 // ---- 状态标志 ----
 uint8 move_finish_flag = 1;           // 平移完成标志
 uint8 rotate_finish_flag = 1;         // 旋转完成标志
@@ -1539,8 +1543,14 @@ void system_1ms_interrupt_scheduler(void)
         }
 
         // 角速度内环：选择锁定模式或旋转模式的输出
-        if(angle_ring_mode == 0) Target_W = gyro_control(Angle_Pid.Out) * (3.14159265f / 180.0f);
-        else                     Target_W = gyro_control(Rotation_Pid.Out) * (3.14159265f / 180.0f);
+        // 🔴 角速度环测试模式 (Motor_Test_Mode==3): 绕过角度外环, 直接注入测试目标角速度
+        if (Motor_Test_Mode == 3) {
+            Target_W = gyro_control(Motor_Test_PWM[MOTOR_LR_IDX]) * (3.14159265f / 180.0f);
+        } else if(angle_ring_mode == 0) {
+            Target_W = gyro_control(Angle_Pid.Out) * (3.14159265f / 180.0f);
+        } else {
+            Target_W = gyro_control(Rotation_Pid.Out) * (3.14159265f / 180.0f);
+        }
 
         w_speed_to_encoder(Target_W);          // 角速度 → 四轮编码器目标
         motor_control();                       // 电机控制输出
@@ -1555,6 +1565,19 @@ void system_1ms_interrupt_scheduler(void)
         {
             return; // Run=0 → 跳过位置控制，保留 Target_V_X/Y
         }
+
+        // 🔴 角速度环测试模式 (Motor_Test_Mode==3): 仅保留编码器更新, 跳过位置/角度环
+        if (Motor_Test_Mode == 3) {
+            encoder_to_speed();                    // 编码器 → 速度 + 位移积分 (供示波器观察)
+            encoder_update_active_position();      // 编码器里程计 → Active_Pos 同步
+            // 平移置零: 纯角速度测试, 不产生平移分量
+            Target_V_X = 0.0f;
+            Target_V_Y = 0.0f;
+            xy_speed_to_encoder(Target_V_X, Target_V_Y);
+            // 5ms中已调用gyro_control, 此处跳过角度环PID + move_state_machine
+            return;
+        }
+
 		encoder_to_speed();                    // 编码器 → 速度 + 位移积分
 
         // 🔴 编码器里程计 → Active_Pos 同步 (必须在位置控制之前)

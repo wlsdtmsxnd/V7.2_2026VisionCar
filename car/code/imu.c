@@ -138,7 +138,7 @@ void imu_update(void) {
     IMU_Yaw_Total += delta;
     yaw_old = IMU_Yaw_Angle;
 
-    // ?? 极速增量包装到 [0, 360)，替代耗时的 fmodf 函数
+    // 极速增量包装到 [0, 360)，替代耗时的 fmodf 函数
     IMU_Yaw_360 += delta;
     if (IMU_Yaw_360 >= 360.0f) {
         IMU_Yaw_360 -= 360.0f;
@@ -148,23 +148,24 @@ void imu_update(void) {
 }
 
 // =========================================================
-// 角速度内环 PID
+// 角速度内环 PID (退化为纯 P 架构)
 // =========================================================
 PID_t gyro_pid = {
-    .Kp = 2.4f,    // 5ms 极速环，Kp 提供快速反抗扭矩
-    .Ki = 0.0f,   // 极小积分，克服底盘机械静摩擦
-    .Kd = 0.5f,
-    .OutMax = 360.0f, // 逆解算允许的最大旋转修正量限幅 (具体量纲视逆运动学代码而定)
+    .Kp = 0.5f,    // 仅保留 Kp 提供基础修正，具体值可基于 0.5 上下微调
+    .Ki = 0.0f,    // 必须为 0，防止极小指令下与底层死区前馈发生冲突引起嗡声
+    .Kd = 0.0f,    // 必须为 0，防止 5ms 周期下放大高频底噪
+    .OutMax = 360.0f, 
     .OutMin = -360.0f
 };
+
 // =========================================================
 // =========================================================
 float gyro_control(float target_w)
 {
-    // ?? 死区修正：将死区作用于输入误差源头
-    // 确保底层控制环的平滑性，防止死区内的输出发生突变顿挫
+    // 死区修正：略微扩大死区，避免底盘微震。
+    // 因为底层具备大数值动静摩擦补偿，极小的速度差极易引发抽动。
     if(fabsf(target_w - IMU_Gyro_Z_deg_s) < 1.0f) {
-        gyro_pid.Target = IMU_Gyro_Z_deg_s; // 强制当前误差算得 0，PID 依靠历史和 D 项进行平滑衰减
+        gyro_pid.Target = IMU_Gyro_Z_deg_s;
     } else {
         gyro_pid.Target = target_w;
     }
@@ -172,9 +173,15 @@ float gyro_control(float target_w)
     // 传入当前真实角速度反馈
     gyro_pid.Actual = IMU_Gyro_Z_deg_s;
 
-    // 无论是否处于死区，PID 每拍必须更新以维持积分和微分的时间差连续性
+    // 更新 PID（纯 P 控制下，只需维持计算时间轴即可）
     position_pid_update(&gyro_pid);
 
-    // 返回修正量
+    // 小输出彻底冻结: 当外环停止请求 (目标极小) 且自身输出也极小，强制截断输出
+    // 防止浮点数残余在死区边缘来回横跳
+    if (fabsf(target_w) < 2.0f && fabsf(gyro_pid.Out) < 5.0f) {
+        gyro_pid.ErrorInt = 0.0f; // 以防后续手动开 Ki 测试，此处依然清零
+        gyro_pid.Out = 0.0f;
+    }
+
     return gyro_pid.Out;
 }
