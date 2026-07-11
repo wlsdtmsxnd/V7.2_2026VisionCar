@@ -76,8 +76,7 @@ PID_t motor_speed_pid[4] = {
 static int8 motor_last_target_sign[4] = {0};
 float Motor_PWM_Out[4] = {0.0f, 0.0f, 0.0f, 0.0f};   // 四轮当前PWM, 供无线示波器读取
 
-// 电机测试模式: 0=正常控制, 1=角度环调试
-uint8  Motor_Test_Mode = 0;
+// 电机速度闭环控制: 前馈 + 位置式PID + PWM限幅 + 斜率限制
 
 static int8 motor_sign(float value)
 {

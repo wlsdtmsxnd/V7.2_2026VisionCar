@@ -1490,10 +1490,11 @@ static uint8 next_permutation(uint8 *arr, uint8 n) {
 // ==========================================
 // 函数名称：build_correct_pairs
 // 函数功能：按识别号码配对箱子和目标
-//           🔴 箱子编号 10~19 → id 0~9, 目标编号 0~9 → id 0~9
+//           箱子编号 10~19 → id 0~9, 目标编号 0~9 → id 0~9
 //           同 id 内多个箱子/目标自由配对 (匈牙利算法最优指派)
 //           同 id 数量不等/未识别项进入剩余池; 若最终仅剩 1 箱 + 1 目标则自动配对
-//           🔴 max_pairs 防止越界
+//           剩余项数量不匹配时不再阻塞 — 已配对项直接使用, 未匹配项不推送
+//           max_pairs 防止越界
 // ==========================================
 uint8 build_correct_pairs(ScannedResult *result, BoxTargetPair *pairs, uint8 max_pairs) {
     uint8 pair_cnt = 0;
@@ -1566,15 +1567,15 @@ uint8 build_correct_pairs(ScannedResult *result, BoxTargetPair *pairs, uint8 max
         }
     }
 
+    // 剩余项处理: 恰好1箱+1目标 → 自动兜底配对
     if (rem_box_count == 1 && rem_target_count == 1) {
         if (pair_cnt >= max_pairs) return pair_cnt;
         pairs[pair_cnt].box_pos    = rem_boxes[0];
         pairs[pair_cnt].target_pos = rem_targets[0];
         pair_cnt++;
-    } else if (rem_box_count != 0 || rem_target_count != 0) {
-        push_plan_fail_reason = 8;  // 剩余项不是唯一一箱一目标, 无法安全自动配对
-        return 0;
     }
+    // 剩余项数量不等 (如3箱2目标) → 不阻塞流程
+    // 已按ID配对的直接使用, 未匹配项不推送, 流程继续
 
     return pair_cnt;
 }

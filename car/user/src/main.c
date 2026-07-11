@@ -134,10 +134,10 @@ void key_execute(void)
         Vision_Trim_Enable = !Vision_Trim_Enable;  // 视觉快照使能切换
     }
 
-    // ---- KEY_3: Page1=电机测试模式循环 / Page2=Target_Pos_Y调节 ----
+    // ---- KEY_3: Page1=空 / Page2=Target_Pos_Y调节 ----
     if (key_short_pressed(KEY_3) && Page == DISPLAY_PAGE_STATUS)
     {
-        Motor_Test_Mode = (Motor_Test_Mode + 1) % 3;   // 0→1→2→0 三态循环
+        // 预留
     }
     if (key_short_pressed(KEY_3) && Page == DISPLAY_PAGE_MAP)
     {
@@ -160,11 +160,6 @@ void key_execute(void)
         vision_snapshot_cooldown = 0;
 
         Run = 1;
-
-        // 🔴 测试模式 (Mode 1/2): 发车时执行当前目标位置的移动
-        if (Motor_Test_Mode != 0) {
-            move_to_position(Target_Pos_X, Target_Pos_Y);
-        }
     }
 
     key_clear_all_state();     // 消费本次按键状态，防止重复触发
@@ -277,12 +272,6 @@ extern float IMU_Yaw_360;            // 包装航向角 [0, 360) (度)
 
 extern uint8 action_state;            // 动作子状态
 
-// ---- 旋转角度环调试 (Motor_Test_Mode==1) ----
-extern PID_t Rotation_Pid;              // 外环旋转角度 PID (car_control.c)
-extern float Angle_Test_Target;         // 目标偏航角 (car_control.c)
-extern float IMU_Gyro_Z_deg_s;         // 瞬时角速度 (°/s, imu.c)
-extern PID_t gyro_pid;                 // 角速度内环 PID (imu.c)
-
 // ==========================================
 // ips200_show — IPS200 调试显示屏渲染 (人眼观察)
 // 240×320 竖屏, 8×16 默认字体
@@ -370,30 +359,14 @@ void ips200_show(void)
         ips200_show_string(0, 266, "Yaw:");
         ips200_show_float (40, 266, IMU_Yaw_360, 3, 2);
 
-        // 🔴 旋转角度环调试模式 — 实时数据显示
-        if (Motor_Test_Mode == 1) {
-            // Y=280: 目标角度 vs 实际角度
-            ips200_show_string(0, 280, "Rot T:");
-            ips200_show_float (48, 280, Angle_Test_Target, 3, 1);
-            ips200_show_string(112, 280, "A:");
-            ips200_show_float (128, 280, IMU_Yaw_360, 3, 1);
-            // Y=296: 误差 + Kp + 外环输出
-            ips200_show_string(0, 296, "E:");
-            ips200_show_float (16, 296, Rotation_Pid.Error0, 3, 1);
-            ips200_show_string(72, 296, "Kp:");
-            ips200_show_float (96, 296, Rotation_Pid.Kp, 2, 2);
-            ips200_show_string(144, 296, "Out:");
-            ips200_show_float (176, 296, Rotation_Pid.Out, 4, 1);
-        } else {
-            // 🔴 临时调试: 原始按键电平
-            ips200_show_string(0, 280, "K:");
-            ips200_show_int(16, 280, gpio_get_level(C15), 1);
-            ips200_show_int(32, 280, gpio_get_level(C14), 1);
-            ips200_show_int(48, 280, gpio_get_level(C13), 1);
-            ips200_show_int(64, 280, gpio_get_level(C12), 1);
+        // 按键调试: 原始按键电平 + 操作提示
+        ips200_show_string(0, 280, "K:");
+        ips200_show_int(16, 280, gpio_get_level(C15), 1);
+        ips200_show_int(32, 280, gpio_get_level(C14), 1);
+        ips200_show_int(48, 280, gpio_get_level(C13), 1);
+        ips200_show_int(64, 280, gpio_get_level(C12), 1);
 
-            ips200_show_string(56, 296, "[2]TPX [3]TPY [4]GO");
-        }
+        ips200_show_string(56, 296, "[2]TPX [3]TPY [4]GO");
     }
 
     ips200_show_map();

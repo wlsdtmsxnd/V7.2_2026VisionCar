@@ -62,7 +62,7 @@ float Encoder_Pos_Y = 0.0f;
 
 // ---- 初始位姿 (car_pose_init 使用) ----
 float Car_Start_X   = 0.165f;            // 初始 X 坐标 (m)
-float Car_Start_Y   = 1.25f;             // 初始 Y 坐标 (m)
+float Car_Start_Y   = 1.244f;             // 初始 Y 坐标 (m)
 float Car_Start_Yaw = 270.0f;           // 初始偏航角 (度)
 
 // ---- 实时位置 ----
@@ -88,9 +88,6 @@ extern float IMU_Yaw_Total;             // car_pose_init 需同时初始化累�
 extern float Filtered_Encoder[4];
 extern volatile uint8 beep_trigger;
 extern volatile uint8 beep_count;             // 多声蜂鸣计数
-
-// ---- 电机测试模式 (motor_control.c) ----
-extern uint8  Motor_Test_Mode;               // 0=正常控制, 1=角度环调试, 2=定位测试
 
 // ---- 状态标志 ----
 uint8 move_finish_flag = 1;           // 平移完成标志
@@ -344,7 +341,6 @@ PID_t Angle_Pid = {
     .OutMax = 60.0f,
     .OutMin = -60.0f
 };
-float Angle_Test_Target = 0.0f;
 void lock_yaw_pid_update(void) {
     float yaw_error = angle_diff(Lock_Yaw_Angle, IMU_Yaw_360);
 
@@ -352,13 +348,9 @@ void lock_yaw_pid_update(void) {
     Angle_Pid.Actual = -yaw_error;
 
     if (fabsf(yaw_error) < 8.0f) {
-        if (Motor_Test_Mode != 1) {
-            Angle_Pid.Ki = 0.08f;
-        }
+        Angle_Pid.Ki = 0.08f;
     } else {
-        if (Motor_Test_Mode != 1) {
-            Angle_Pid.Ki = 0.0f;
-        }
+        Angle_Pid.Ki = 0.0f;
         Angle_Pid.ErrorInt = 0.0f;
     }
 
@@ -916,11 +908,6 @@ void car_control_main_task(void)
 
         case CAR_FLOW_PREPARE_START:
         {
-            if (Motor_Test_Mode != 0) {
-                car_flow_state = CAR_FLOW_FINISHED;
-                break;
-            }
-
             car_error_code = CAR_ERROR_NONE;
             scout_active = 0;
             scout_wait_scan = 0;
@@ -1185,9 +1172,7 @@ void system_1ms_interrupt_scheduler(void)
             return;
         }
 
-        if (Motor_Test_Mode == 1) {
-            Target_W = gyro_control(Rotation_Pid.Out) * (3.14159265f / 180.0f);
-        } else if (angle_ring_mode == 0) {
+        if (angle_ring_mode == 0) {
             Target_W = gyro_control(Angle_Pid.Out) * (3.14159265f / 180.0f);
         } else {
             Target_W = gyro_control(Rotation_Pid.Out) * (3.14159265f / 180.0f);
@@ -1207,51 +1192,7 @@ void system_1ms_interrupt_scheduler(void)
             return;
         }
 
-        if (Motor_Test_Mode == 1) {
-            encoder_to_speed();
-            encoder_update_active_position();
-            Target_V_X = 0.0f;
-            Target_V_Y = 0.0f;
-            xy_speed_to_encoder(Target_V_X, Target_V_Y);
-
-            {
-                float yaw_error = angle_diff(Angle_Test_Target, IMU_Yaw_360);
-                if (fabsf(yaw_error) < ROTATE_FINISH_ERR) {
-                    Rotation_Pid.Out = 0.0f;
-                } else {
-                    Rotation_Pid.Target = 0.0f;
-                    Rotation_Pid.Actual = -yaw_error;
-                    position_pid_update(&Rotation_Pid);
-                    float max_dec_w = 800.0f;
-                    float limit_w = sqrtf(2.0f * max_dec_w * fabsf(yaw_error));
-                    if (fabsf(Rotation_Pid.Out) > limit_w) {
-                        Rotation_Pid.Out = (Rotation_Pid.Out > 0.0f) ? limit_w : -limit_w;
-                    }
-                    float min_w = 15.0f;
-                    if (fabsf(Rotation_Pid.Out) < min_w) {
-                        Rotation_Pid.Out = (Rotation_Pid.Out > 0.0f) ? min_w : -min_w;
-                    }
-                }
-            }
-            return;
-        }
-
-        if (Motor_Test_Mode == 2) {
-            encoder_to_speed();
-            encoder_update_active_position();
-
-            if (position_ring_mode == 1) {
-                move_position_continuous();
-            } else {
-                encoder_lock_position();
-            }
-
-            xy_speed_to_encoder(Target_V_X, Target_V_Y);
-            lock_yaw_pid_update();
-            return;
-        }
-
-        // 正常运行模式 (Motor_Test_Mode==0)
+        // 正常控制
         encoder_to_speed();
 
         encoder_update_active_position();

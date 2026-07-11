@@ -92,9 +92,7 @@ extern float Global_Vel_Y;
 extern float Target_Pos_X;
 extern float Target_Pos_Y;
 extern float Lock_Yaw_Angle;
-extern PID_t Angle_Pid;              // 外环锁角度PID
-extern PID_t Rotation_Pid;           // 外环旋转角度PID (供无线调参实时修改Kp/Ki/Kd)
-extern float Angle_Test_Target;      // Mode 1 目标偏航角 (无线调参Ch0注入阶跃)
+extern PID_t Angle_Pid;              // 锁角度PID (仅供 lock_yaw_pid_update 使用)
 extern float Target_V_X;
 extern float Target_V_Y;
 extern float Encoder_Pos_X;
