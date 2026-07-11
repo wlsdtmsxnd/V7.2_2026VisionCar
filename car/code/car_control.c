@@ -412,42 +412,64 @@ static float angle_diff(float target, float actual) {
 
 // ==========================================
 // 函数名称：lock_yaw_pid_update
-// 函数功能：航向锁定 PID 控制器
-//           持续修正 IMU 航向角到 Lock_Yaw_Angle
-//           误差在容差内立即冻结输出 (单周期判定)
+// 函数功能：航向锁定 PID 控制器 (专用于维持当前角度，抵抗平移扰动)
+//           与自旋大角度环 (self_rotation_pid_update) 物理场景不同：
+//           锁角时底盘通常伴随平移运动，处于动摩擦状态，
+//           需要的是连续微调刚度 + 积分消除机械不对称，
+//           而非静摩擦死区穿透。
 // 调用周期：每 20ms
 // ==========================================
 PID_t Angle_Pid = {
-	.Kp = 3.2f,
-	.Ki = 0.0f,
-	.Kd = 0.0f,
-	.OutMax = 40.0f,
-	.OutMin = -40.0f
+    .Kp = 4.5f,      // 提高基础刚度，快速响应直线运动中的偏航扰动
+    .Ki = 0.08f,     // 引入小积分，专杀机械不平衡导致的稳态漂移
+    .Kd = 0.0f,      // 必须为0，系统阻尼已由角速度内环提供
+    .OutMax = 60.0f, // 锁角微调不需要过大的角速度上限
+    .OutMin = -60.0f
 };
 float Angle_Test_Target = 0.0f;  // Mode 1 目标偏航角 (无线调参Ch0注入阶跃)
 void lock_yaw_pid_update(void) {
     // 计算最短角距离 (解决 [0,360) 跨边界问题)
     float yaw_error = angle_diff(Lock_Yaw_Angle, IMU_Yaw_360);
+
     Angle_Pid.Target = 0.0f;
     Angle_Pid.Actual = -yaw_error;
 
-    position_pid_update(&Angle_Pid);
-
-    // Mode 1 (角度环调试) 下保留用户设置的 Ki，允许测试积分效果
-    if (Motor_Test_Mode != 1) {
-        Angle_Pid.Ki = 0.0f;
+    // 1. 积分分离 (Integral Separation)
+    // 仅在误差较小（进入锁定区间）时开启积分，防止车体被外力猛烈撞击或推走时，
+    // 积分器深度饱和，导致恢复期间出现长时间反向"画龙"。
+    if (fabsf(yaw_error) < 8.0f) {
+        // Mode 1 (角度环调试) 下保留无线调参下发的 Ki，否则使用预设常数
+        if (Motor_Test_Mode != 1) {
+            Angle_Pid.Ki = 0.08f;
+        }
+    } else {
+        if (Motor_Test_Mode != 1) {
+            Angle_Pid.Ki = 0.0f;
+        }
+        Angle_Pid.ErrorInt = 0.0f; // 误差过大时直接清空历史积分
     }
 
-    // 误差在容差内 → 立即冻结 PID 输出 (单周期判定, 无需累积去抖)
-    if(fabsf(yaw_error) < ANGLE_TOLERANCE) {
-        Angle_Pid.Out = 0.0f;
-    } else {
-        // 🔴 锁位环死区强穿透: 如果被撞击或惯性滑出容差,
-        // P 修正极易落在 2~14°/s 的极限环内引发嗡鸣。
-        // 强制托底角速度, 确保每次修正都能越过静摩擦力。
-        if (fabsf(Angle_Pid.Out) < 15.0f) {
-            Angle_Pid.Out = (Angle_Pid.Out > 0.0f) ? 15.0f : -15.0f;
+    // 2. 更新 PID 计算
+    position_pid_update(&Angle_Pid);
+
+    // 3. 积分项严格限幅 (Anti-Windup)
+    // 限制积分项最多只能提供 15°/s 的补偿角速度，防止长时间累积导致失控
+    float max_i_out = 15.0f;
+    if (Angle_Pid.Ki > 0.0f) {
+        if ((Angle_Pid.ErrorInt * Angle_Pid.Ki) > max_i_out) {
+            Angle_Pid.ErrorInt = max_i_out / Angle_Pid.Ki;
+        } else if ((Angle_Pid.ErrorInt * Angle_Pid.Ki) < -max_i_out) {
+            Angle_Pid.ErrorInt = -max_i_out / Angle_Pid.Ki;
         }
+    }
+
+    // 4. 动态连续输出与静态微小死区
+    // 移除了强行赋予 15°/s 的错误逻辑，让 PID 线性输出，保证平移时的平滑修正。
+    // 仅当车体完全静止 (无平移指令)，且角度误差极小 (<0.3°) 时，才彻底切断输出，
+    // 避免陀螺仪微小底噪引发静止状态下的电机嗡震。
+    if (fabsf(Target_V_X) < 0.01f && fabsf(Target_V_Y) < 0.01f && fabsf(yaw_error) < 0.3f) {
+        Angle_Pid.Out = 0.0f;
+        Angle_Pid.ErrorInt = 0.0f;
     }
 }
 
