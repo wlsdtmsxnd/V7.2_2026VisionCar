@@ -50,15 +50,33 @@ typedef enum {
     CAR_ERROR_PLAN_FAILED   = 4
 } CarErrorCode_t;
 
-extern float Max_Vel_X;
-extern float Max_Acc_X;
-extern float Max_Dec_X;
-extern float Near_Kp_X;
+// ---- 梯形轨迹规划器 (时间基前馈 + P追踪, 替代旧查表架构) ----
+typedef struct {
+    float start_pos;      // 起点坐标 (m)
+    float target_pos;     // 终点坐标 (m)
+    float total_dist;     // 总距离 (m, 绝对值)
+    float sign;           // 运动方向 (1.0 或 -1.0)
 
-extern float Max_Vel_Y;
-extern float Max_Acc_Y;
-extern float Max_Dec_Y;
-extern float Near_Kp_Y;
+    float v_max;          // 物理最大速度 (m/s)
+    float a_max;          // 物理最大加速度 (m/s²)
+    float d_max;          // 物理最大减速度 (m/s²)
+
+    float t_accel;        // 加速段耗时 (s)
+    float t_cruise;       // 匀速段耗时 (s)
+    float t_decel;        // 减速段耗时 (s)
+    float t_total;        // 总耗时 (s)
+    float v_peak;         // 实际能达到的最高速度 (m/s, 短距离三角形曲线时 < v_max)
+
+    float t_current;      // 当前运行时间 (s)
+    float p_ref;          // 当前时刻的参考位置 (幽灵车位置, m)
+    float v_ref;          // 当前时刻的参考速度 (幽灵车速度, m/s)
+
+    float track_kp;       // 位置追踪比例增益
+    uint8 is_finished;    // 规划结束标志
+} Trapz_Profile_t;
+
+extern Trapz_Profile_t Profile_X;
+extern Trapz_Profile_t Profile_Y;
 
 extern volatile uint16 Vision_Pos_X;
 extern volatile uint16 Vision_Pos_Y;
@@ -111,6 +129,10 @@ extern GridPos_t g_fast_push_player;   // 🔴 21触发时保存的车位 (grid�
 
 // ---- 旋转控制 ----
 extern float Rotation_Angle;           // 目标旋转角度 (rotate_to_angle 设置)
+
+void trapz_profile_init(Trapz_Profile_t *prof, float start, float target, float vmax, float amax, float dmax, float kp);
+void trapz_profile_update(Trapz_Profile_t *prof, float dt);
+void move_position_continuous(void);
 
 void car_pose_init(float init_x_meter, float init_y_meter, float init_yaw_deg);
 void move_to_position(float x, float y);

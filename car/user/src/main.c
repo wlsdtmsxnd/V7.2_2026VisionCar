@@ -127,7 +127,7 @@ void key_execute(void)
     {
         Target_Pos_X += 0.2f;
         if (Target_Pos_X > 3.0f) Target_Pos_X = 0.0f;
-        move_to_position(Target_Pos_X, Target_Pos_Y);  // 重置段/查LUT/触发moving_position
+        // 不触发移动 — 等 KEY_4 发车统一执行
     }
     if (key_short_pressed(KEY_2) && Page == DISPLAY_PAGE_MAP)
     {
@@ -137,19 +137,18 @@ void key_execute(void)
     // ---- KEY_3: Page1=电机测试模式循环 / Page2=Target_Pos_Y调节 ----
     if (key_short_pressed(KEY_3) && Page == DISPLAY_PAGE_STATUS)
     {
-        Motor_Test_Mode = !Motor_Test_Mode;   // 0=正常控制 ↔ 1=角度环调试
+        Motor_Test_Mode = (Motor_Test_Mode + 1) % 3;   // 0→1→2→0 三态循环
     }
     if (key_short_pressed(KEY_3) && Page == DISPLAY_PAGE_MAP)
     {
         Target_Pos_Y += 0.2f;
         if (Target_Pos_Y > 3.0f) Target_Pos_Y = 0.0f;
-        move_to_position(Target_Pos_X, Target_Pos_Y);  // 重置段/查LUT/触发moving_position
+        // 不触发移动 — 等 KEY_4 发车统一执行
     }
 
-    // ---- KEY_4: 发车 (置位 + 清debug — 任务流程由 car_control_main_task 自动推进) ----
+    // ---- KEY_4: 发车 ----
     if (key_short_pressed(KEY_4))
     {
-        // 🔴 清除 debug/侦察信息 (fresh start — 不在 Run=0 分支清, 保留错误现场)
         car_error_code = CAR_ERROR_NONE;
         scout_active = 0;
         scout_wait_scan = 0;
@@ -161,6 +160,11 @@ void key_execute(void)
         vision_snapshot_cooldown = 0;
 
         Run = 1;
+
+        // 🔴 测试模式 (Mode 1/2): 发车时执行当前目标位置的移动
+        if (Motor_Test_Mode != 0) {
+            move_to_position(Target_Pos_X, Target_Pos_Y);
+        }
     }
 
     key_clear_all_state();     // 消费本次按键状态，防止重复触发
@@ -265,13 +269,10 @@ extern float Active_Pos_X;            // 融合后全局米制位置 X
 extern float Active_Pos_Y;            // 融合后全局米制位置 Y
 extern float Target_Pos_X;            // 目标全局位置 X
 extern float Target_Pos_Y;            // 目标全局位置 Y
-extern float Segment_Distance;        // 当前段总距离
 extern float Global_Vel_X;            // 全局速度 X
 extern float Global_Vel_Y;            // 全局速度 Y
 extern float Target_V_X;              // 车身系目标速度 X (横移, m/s)
 extern float Target_V_Y;              // 车身系目标速度 Y (纵移, m/s)
-extern float Encoder_Rel_X;           // 编码器相对位移 X
-extern float Encoder_Rel_Y;           // 编码器相对位移 Y
 extern float IMU_Yaw_360;            // 包装航向角 [0, 360) (度)
 
 extern uint8 action_state;            // 动作子状态
