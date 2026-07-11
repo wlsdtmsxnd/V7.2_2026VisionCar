@@ -93,6 +93,6 @@
   ..\libraries\components\sdmmc\sdmmc_config.h \
   ..\libraries\sdk\board\clock_config.h ..\code\my_ips200.h \
   ..\code\ips200.h ..\code\car_control.h ..\code\move_strategy.h \
-  ..\code\map_unify.h ..\code\art_uart.h ..\code\wireless_uart.h \
-  ..\code\motor_control.h ..\code\encoder.h ..\code\filter.h \
-  ..\code\beep.h ..\code\motor.h ..\code\imu.h ..\code\pid.h
+  ..\code\map_unify.h ..\code\pid.h ..\code\art_uart.h \
+  ..\code\wireless_uart.h ..\code\motor_control.h ..\code\encoder.h \
+  ..\code\filter.h ..\code\beep.h ..\code\motor.h ..\code\imu.h

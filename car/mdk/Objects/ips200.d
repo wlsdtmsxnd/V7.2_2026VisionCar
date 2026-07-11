@@ -93,4 +93,4 @@
   ..\libraries\components\sdmmc\sdmmc_config.h \
   ..\libraries\sdk\board\clock_config.h ..\code\my_ips200.h \
   ..\code\ips200.h ..\code\map_unify.h ..\code\move_strategy.h \
-  ..\code\car_control.h ..\code\art_uart.h ..\code\imu.h ..\code\pid.h
+  ..\code\car_control.h ..\code\pid.h ..\code\art_uart.h ..\code\imu.h

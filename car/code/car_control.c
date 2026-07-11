@@ -115,8 +115,7 @@ extern volatile uint8 beep_trigger;
 extern volatile uint8 beep_count;             // 多声蜂鸣计数
 
 // ---- 电机测试模式 (motor_control.c) ----
-extern uint8  Motor_Test_Mode;               // 0=正常, 1=直驱, 2=PID跟随, 3=角速度环测试
-extern float Motor_Test_PWM[4];              // 模式3: [LR]复用为角速度目标 (°/s)
+extern uint8  Motor_Test_Mode;               // 0=正常控制, 1=角度环调试
 
 // ---- 状态标志 ----
 uint8 move_finish_flag = 1;           // 平移完成标志
@@ -418,13 +417,14 @@ static float angle_diff(float target, float actual) {
 //           误差在容差内立即冻结输出 (单周期判定)
 // 调用周期：每 20ms
 // ==========================================
-PID_t Angle_Pid = { 
-	.Kp = 3.2f, 
-	.Ki = 0.0f, 
-	.Kd = 0.0f, 
-	.OutMax = 40.0f, 
-	.OutMin = -40.0f 
+PID_t Angle_Pid = {
+	.Kp = 3.2f,
+	.Ki = 0.0f,
+	.Kd = 0.0f,
+	.OutMax = 40.0f,
+	.OutMin = -40.0f
 };
+float Angle_Test_Target = 0.0f;  // Mode 1 目标偏航角 (无线调参Ch0注入阶跃)
 void lock_yaw_pid_update(void) {
     // 计算最短角距离 (解决 [0,360) 跨边界问题)
     float yaw_error = angle_diff(Lock_Yaw_Angle, IMU_Yaw_360);
@@ -433,14 +433,23 @@ void lock_yaw_pid_update(void) {
 
     position_pid_update(&Angle_Pid);
 
-    Angle_Pid.Ki = 0.0f;  // 保持纯P (正常导航不需要积分, 避免windup)
+    // Mode 1 (角度环调试) 下保留用户设置的 Ki，允许测试积分效果
+    if (Motor_Test_Mode != 1) {
+        Angle_Pid.Ki = 0.0f;
+    }
 
     // 误差在容差内 → 立即冻结 PID 输出 (单周期判定, 无需累积去抖)
     if(fabsf(yaw_error) < ANGLE_TOLERANCE) {
         Angle_Pid.Out = 0.0f;
+    } else {
+        // 🔴 锁位环死区强穿透: 如果被撞击或惯性滑出容差,
+        // P 修正极易落在 2~14°/s 的极限环内引发嗡鸣。
+        // 强制托底角速度, 确保每次修正都能越过静摩擦力。
+        if (fabsf(Angle_Pid.Out) < 15.0f) {
+            Angle_Pid.Out = (Angle_Pid.Out > 0.0f) ? 15.0f : -15.0f;
+        }
     }
 }
-
 
 // ==========================================
 // 函数名称：self_rotation_pid_update
@@ -448,28 +457,47 @@ void lock_yaw_pid_update(void) {
 //           达到目标角度后自动切回航向锁定模式
 // ==========================================
 PID_t Rotation_Pid = {
-	.Kp = 5.2f,
-	.Ki = 0,
-	.Kd = 0.45f,
-	.OutMax = 220.0f,
-	.OutMin = -220.0f
+    .Kp = 50.0f,    // 略微提高 Kp，提高中远距离的收敛响应
+    .Ki = 0.0f,
+    .Kd = 0.0f,    // 🔴 必须为0：级联架构下，内环角速度的 P 就是外环角度的 D
+    .OutMax = 420.0f,
+    .OutMin = -420.0f
 };
 
 void self_rotation_pid_update(float Rotation_Angle) 
 {
-    // 计算最短角距离 (解决 [0,360) 跨边界问题)
+    // 1. 计算最短角距离 (解决 [0,360) 跨边界问题)
     float yaw_error = angle_diff(Rotation_Angle, IMU_Yaw_360);
-    Rotation_Pid.Target = 0.0f;
-    Rotation_Pid.Actual = -yaw_error;
-    position_pid_update(&Rotation_Pid);
 
+    // 2. 容差判断：一旦撞入容差圈，瞬间切断并交由锁位环接管
     if(fabsf(yaw_error) < ROTATE_FINISH_ERR) {
         rotate_finish_flag = 1;                    // 标记旋转完成 (段间切换信号)
         Lock_Yaw_Angle = Rotation_Angle;           // 锁定当前角度
         angle_ring_mode = 0;                       // 退出角度环，切回锁定模式
+        Rotation_Pid.Out = 0.0f;                   // 彻底清零外环输出残余
+        return;
+    }
+
+    // 3. 基础 P 控制计算
+    Rotation_Pid.Target = 0.0f;
+    Rotation_Pid.Actual = -yaw_error;
+    position_pid_update(&Rotation_Pid);
+
+    // 4. 运动学优化：非线性根号限幅 (防过冲)
+    // 逻辑对齐 move_position 中的 sqrtf(2*a*s)
+    float max_dec_w = 900.0f; // 设定系统最大可靠角减速度为 800°/s^2 (可微调)
+    float limit_w = sqrtf(2.0f * max_dec_w * fabsf(yaw_error));
+    if (fabsf(Rotation_Pid.Out) > limit_w) {
+        Rotation_Pid.Out = (Rotation_Pid.Out > 0.0f) ? limit_w : -limit_w;
+    }
+
+    // 5. 死区强穿透：避开底层的 2~15°/s "嗡嗡" 极限环
+    // 强制托底角速度，拒绝落入底层死区计算陷阱，直接越过摩擦力阻碍
+    float min_w = 15.0f;
+    if (fabsf(Rotation_Pid.Out) < min_w) {
+        Rotation_Pid.Out = (Rotation_Pid.Out > 0.0f) ? min_w : -min_w;
     }
 }
-
 // ==========================================
 // 函数名称：encoder_to_speed
 // 函数功能：将编码器脉冲转为全局速度并积分相对位移
@@ -1542,11 +1570,10 @@ void system_1ms_interrupt_scheduler(void)
             return;
         }
 
-        // 角速度内环：选择锁定模式或旋转模式的输出
-        // 🔴 角速度环测试模式 (Motor_Test_Mode==3): 绕过角度外环, 直接注入测试目标角速度
-        if (Motor_Test_Mode == 3) {
-            Target_W = gyro_control(Motor_Test_PWM[MOTOR_LR_IDX]) * (3.14159265f / 180.0f);
-        } else if(angle_ring_mode == 0) {
+        // 角速度内环：Mode 1(旋转角度环调试) 走 Rotation_Pid 路径
+        if (Motor_Test_Mode == 1) {
+            Target_W = gyro_control(Rotation_Pid.Out) * (3.14159265f / 180.0f);
+        } else if (angle_ring_mode == 0) {
             Target_W = gyro_control(Angle_Pid.Out) * (3.14159265f / 180.0f);
         } else {
             Target_W = gyro_control(Rotation_Pid.Out) * (3.14159265f / 180.0f);
@@ -1566,19 +1593,40 @@ void system_1ms_interrupt_scheduler(void)
             return; // Run=0 → 跳过位置控制，保留 Target_V_X/Y
         }
 
-        // 🔴 角速度环测试模式 (Motor_Test_Mode==3): 仅保留编码器更新, 跳过位置/角度环
-        if (Motor_Test_Mode == 3) {
+        // 🔴 旋转角度环调试模式 (Motor_Test_Mode==1): 完整级联, 纯旋转测试, 跳过位置环
+        if (Motor_Test_Mode == 1) {
             encoder_to_speed();                    // 编码器 → 速度 + 位移积分 (供示波器观察)
             encoder_update_active_position();      // 编码器里程计 → Active_Pos 同步
-            // 平移置零: 纯角速度测试, 不产生平移分量
+            // 平移置零: 纯角度测试, 不产生平移分量
             Target_V_X = 0.0f;
             Target_V_Y = 0.0f;
             xy_speed_to_encoder(Target_V_X, Target_V_Y);
-            // 5ms中已调用gyro_control, 此处跳过角度环PID + move_state_machine
-            return;
+            // 旋转PID (与 self_rotation_pid_update 相同逻辑, 但不自动切回锁定模式)
+            {
+                float yaw_error = angle_diff(Angle_Test_Target, IMU_Yaw_360);
+                if (fabsf(yaw_error) < ROTATE_FINISH_ERR) {
+                    Rotation_Pid.Out = 0.0f;
+                } else {
+                    Rotation_Pid.Target = 0.0f;
+                    Rotation_Pid.Actual = -yaw_error;
+                    position_pid_update(&Rotation_Pid);
+                    // 根号限幅: 对齐 move_position 运动学衰减曲线
+                    float max_dec_w = 800.0f;
+                    float limit_w = sqrtf(2.0f * max_dec_w * fabsf(yaw_error));
+                    if (fabsf(Rotation_Pid.Out) > limit_w) {
+                        Rotation_Pid.Out = (Rotation_Pid.Out > 0.0f) ? limit_w : -limit_w;
+                    }
+                    // 死区强穿透: 避开底层 2~15°/s 极限环嗡鸣
+                    float min_w = 15.0f;
+                    if (fabsf(Rotation_Pid.Out) < min_w) {
+                        Rotation_Pid.Out = (Rotation_Pid.Out > 0.0f) ? min_w : -min_w;
+                    }
+                }
+            }
+            return;  // 跳过位置环 + move_state_machine
         }
 
-		encoder_to_speed();                    // 编码器 → 速度 + 位移积分
+        encoder_to_speed();                    // 编码器 → 速度 + 位移积分
 
         // 🔴 编码器里程计 → Active_Pos 同步 (必须在位置控制之前)
         encoder_update_active_position();

@@ -20,12 +20,9 @@ extern uint8 Motor_Map[4];
 extern float Motor_PWM_Out[4];    // 四轮当前PWM输出 (供无线示波器读取)
 
 // ==========================================
-// 电机测试模式 (无线调参直驱PWM)
-// Motor_Test_Mode=1 时绕过PID, 直接用 Motor_Test_PWM 驱动
+// 电机测试模式
 // ==========================================
-extern uint8  Motor_Test_Mode;      // 0=正常PID, 1=直驱PWM(Ch0~3), 2=PID跟随(Ch4~7)
-extern float Motor_Test_PWM[4];     // Ch0~3: 四轮直驱PWM (-8000~8000)
-extern float Motor_Test_Target[4];  // Ch4~7: 四轮PID跟随目标脉冲
+extern uint8  Motor_Test_Mode;      // 0=正常控制, 1=角度环调试
 
 // ==========================================
 // 核心 API：四轮独立速度闭环控制

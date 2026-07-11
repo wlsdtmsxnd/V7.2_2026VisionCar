@@ -76,11 +76,8 @@ PID_t motor_speed_pid[4] = {
 static int8 motor_last_target_sign[4] = {0};
 float Motor_PWM_Out[4] = {0.0f, 0.0f, 0.0f, 0.0f};   // 四轮当前PWM, 供无线示波器读取
 
-// 电机测试模式: 无线调参
-// 0=正常PID控制, 1=直驱PWM测试(Ch0~3), 2=PID跟随测试(Ch4~7目标值)
-uint8  Motor_Test_Mode = 0;   // 完赛测试: 正常PID模式
-float Motor_Test_PWM[4]    = {0.0f, 0.0f, 0.0f, 0.0f};  // Ch0~3: 直驱PWM
-float Motor_Test_Target[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // Ch4~7: PID跟随目标
+// 电机测试模式: 0=正常控制, 1=角度环调试
+uint8  Motor_Test_Mode = 0;
 
 static int8 motor_sign(float value)
 {
@@ -199,22 +196,9 @@ static float motor_position_speed_update(uint8 idx, float target, float actual)
 
 void motor_control(void)
 {
-    // ============ 测试模式1: 直驱PWM (无线调参Ch0~3) ============
-    if (Motor_Test_Mode == 1) {
-        for (uint8 i = 0; i < 4; i++) {
-            motor_set_duty(Motor_Map[i], (int16)Motor_Test_PWM[i]);
-        }
-        return;
-    }
-
-    // ============ 正常模式 / 测试模式2: PID跟随 ============
+    // ============ 正常PID控制 (前馈 + 位置式速度环) ============
     for (uint8 i = 0; i < 4; i++) {
-        float target;
-        if (Motor_Test_Mode == 2) {
-            target = Motor_Test_Target[i];   // PID跟随测试: 目标来自无线Ch4~7
-        } else {
-            target = Target_Encoder[i];      // 正常模式: 来自上层运动控制
-        }
+        float target = Target_Encoder[i];      // 来自上层运动控制
         float actual = Filtered_Encoder[i];
 
         if (fabsf(target) < MOTOR_TARGET_ZERO_THRESHOLD &&

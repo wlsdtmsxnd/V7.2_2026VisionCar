@@ -137,7 +137,7 @@ void key_execute(void)
     // ---- KEY_3: Page1=电机测试模式循环 / Page2=Target_Pos_Y调节 ----
     if (key_short_pressed(KEY_3) && Page == DISPLAY_PAGE_STATUS)
     {
-        Motor_Test_Mode = (Motor_Test_Mode + 1) % 4;   // 0→1→2→3→0  (3=角速度环测试)
+        Motor_Test_Mode = !Motor_Test_Mode;   // 0=正常控制 ↔ 1=角度环调试
     }
     if (key_short_pressed(KEY_3) && Page == DISPLAY_PAGE_MAP)
     {
@@ -276,7 +276,9 @@ extern float IMU_Yaw_360;            // 包装航向角 [0, 360) (度)
 
 extern uint8 action_state;            // 动作子状态
 
-// ---- 角速度环测试 (Motor_Test_Mode==3) ----
+// ---- 旋转角度环调试 (Motor_Test_Mode==1) ----
+extern PID_t Rotation_Pid;              // 外环旋转角度 PID (car_control.c)
+extern float Angle_Test_Target;         // 目标偏航角 (car_control.c)
 extern float IMU_Gyro_Z_deg_s;         // 瞬时角速度 (°/s, imu.c)
 extern PID_t gyro_pid;                 // 角速度内环 PID (imu.c)
 
@@ -367,18 +369,20 @@ void ips200_show(void)
         ips200_show_string(0, 266, "Yaw:");
         ips200_show_float (40, 266, IMU_Yaw_360, 3, 2);
 
-        // 🔴 角速度环测试模式3 — 实时数据显示
-        if (Motor_Test_Mode == 3) {
-            // Y=280: 目标 vs 实际角速度
-            ips200_show_string(0, 280, "Gyro T:");
-            ips200_show_float (56, 280, Motor_Test_PWM[MOTOR_LR_IDX], 3, 1);
+        // 🔴 旋转角度环调试模式 — 实时数据显示
+        if (Motor_Test_Mode == 1) {
+            // Y=280: 目标角度 vs 实际角度
+            ips200_show_string(0, 280, "Rot T:");
+            ips200_show_float (48, 280, Angle_Test_Target, 3, 1);
             ips200_show_string(112, 280, "A:");
-            ips200_show_float (128, 280, IMU_Gyro_Z_deg_s, 3, 1);
-            // Y=296: 误差 + PID输出
+            ips200_show_float (128, 280, IMU_Yaw_360, 3, 1);
+            // Y=296: 误差 + Kp + 外环输出
             ips200_show_string(0, 296, "E:");
-            ips200_show_float (16, 296, gyro_pid.Error0, 3, 1);
-            ips200_show_string(72, 296, "Out:");
-            ips200_show_float (104, 296, gyro_pid.Out, 4, 1);
+            ips200_show_float (16, 296, Rotation_Pid.Error0, 3, 1);
+            ips200_show_string(72, 296, "Kp:");
+            ips200_show_float (96, 296, Rotation_Pid.Kp, 2, 2);
+            ips200_show_string(144, 296, "Out:");
+            ips200_show_float (176, 296, Rotation_Pid.Out, 4, 1);
         } else {
             // 🔴 临时调试: 原始按键电平
             ips200_show_string(0, 280, "K:");

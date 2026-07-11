@@ -154,8 +154,8 @@ PID_t gyro_pid = {
     .Kp = 0.5f,    // 仅保留 Kp 提供基础修正，具体值可基于 0.5 上下微调
     .Ki = 0.0f,    // 必须为 0，防止极小指令下与底层死区前馈发生冲突引起嗡声
     .Kd = 0.0f,    // 必须为 0，防止 5ms 周期下放大高频底噪
-    .OutMax = 360.0f, 
-    .OutMin = -360.0f
+    .OutMax = 450.0f, 
+    .OutMin = -450.0f
 };
 
 // =========================================================
@@ -176,12 +176,19 @@ float gyro_control(float target_w)
     // 更新 PID（纯 P 控制下，只需维持计算时间轴即可）
     position_pid_update(&gyro_pid);
 
-    // 小输出彻底冻结: 当外环停止请求 (目标极小) 且自身输出也极小，强制截断输出
-    // 防止浮点数残余在死区边缘来回横跳
-    if (fabsf(target_w) < 2.0f && fabsf(gyro_pid.Out) < 5.0f) {
-        gyro_pid.ErrorInt = 0.0f; // 以防后续手动开 Ki 测试，此处依然清零
+    // 🔴 前馈 (Feedforward): 外环规划的目标速度直接成为基础输出, 内环仅做误差补偿
+    // 没有前馈时, 纯P内环是对外环指令的衰减器, 车体永远达不到外环规划速度
+    float final_out = target_w + gyro_pid.Out;
+
+    // 🔴 小输出彻底冻结: 当上层不再请求旋转 (target_w < 2°/s),
+    // 且实际物理角速度已掉入 18°/s 的底层死区以内时,
+    // 强制切断内环输出, 把刹车交给物理地面摩擦。
+    // 避免 P 控制产生微小反向扭矩与底层静摩擦补偿打架 (嗡嗡声)。
+    if (fabsf(target_w) < 2.0f && fabsf(IMU_Gyro_Z_deg_s) < 18.0f) {
+        gyro_pid.ErrorInt = 0.0f;
         gyro_pid.Out = 0.0f;
+        return 0.0f;
     }
 
-    return gyro_pid.Out;
+    return final_out;
 }
