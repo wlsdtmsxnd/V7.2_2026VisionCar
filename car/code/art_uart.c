@@ -9,50 +9,50 @@
 // ==========================================
 // 视觉位置数据 (OpenMV → 底盘)
 // ==========================================
-volatile uint16 Vision_Pos_X = 0;            // 滤波后视觉位置 X (像素)
-volatile uint16 Vision_Pos_Y = 0;            // 滤波后视觉位置 Y (像素)
-volatile uint16 Vision_Raw_Pos_X = 0;        // 原始视觉位置 X
-volatile uint16 Vision_Raw_Pos_Y = 0;        // 原始视觉位置 Y
-volatile uint32 Vision_Last_Update_Time = 0; // 最后更新时间戳
+volatile uint16 Vision_Pos_X = 0;            
+volatile uint16 Vision_Pos_Y = 0;            
+volatile uint16 Vision_Raw_Pos_X = 0;        
+volatile uint16 Vision_Raw_Pos_Y = 0;        
+volatile uint32 Vision_Last_Update_Time = 0; 
 
 // ==========================================
 // UART1 模式与地图状态
 // ==========================================
-volatile uint8 uart1_mode = UART1_MODE_SUSPEND; // UART1 当前工作模式
-volatile uint8 vision_map_ready = 0;             // 地图就绪标志
-volatile uint8 vision_map_failed = 0;            // 地图失败标志
-volatile uint8 vision_pos_ready = 0;             // 位置就绪标志
-volatile uint8 vision_map_retry_count = 0;       // 地图重试计数
+volatile uint8 uart1_mode = UART1_MODE_SUSPEND; 
+volatile uint8 vision_map_ready = 0;             
+volatile uint8 vision_map_failed = 0;            
+volatile uint8 vision_pos_ready = 0;             
+volatile uint8 vision_map_retry_count = 0;       
 
 // ==========================================
 // 地图空洞与接收统计
 // ==========================================
-volatile uint8 map_hole[MAP_ROWS][MAP_COLS] = {0}; // 1=该格尚未收到过有效的非'?'识别结果
-volatile uint16 hole_count = 0;                    // 当前帧 '?' 数量，仅用于诊断显示
-volatile uint16 persistent_hole_count = 0;         // 跨帧仍未完成识别的格子数，0=地图识别完成，可用于规划
-volatile uint16 vision_map_rx_cell_count = 0;      // 接收格子累计
-volatile uint16 vision_map_last_cell_count = 0;    // 上帧格子数
-volatile uint16 vision_map_last_hole_count = 0;    // 上帧空洞数
-volatile uint16 vision_map_frame_count = 0;        // 地图帧计数
-volatile uint16 vision_map_bad_byte_count = 0;     // 无效字节计数
-volatile uint16 vision_map_head_count = 0;         // 帧头 'M' 计数
-volatile uint32 vision_map_last_rx_time = 0;       // 最后地图接收时间
-volatile uint16 vision_uart1_rx_byte_count = 0;    // UART1 总接收字节数
-volatile uint16 vision_uart1_map_request_count = 0;// 地图请求发送次数
-volatile uint16 vision_uart1_pos_request_count = 0;// 位置请求发送次数
+volatile uint8 map_hole[MAP_ROWS][MAP_COLS] = {0}; 
+volatile uint16 hole_count = 0;                    
+volatile uint16 persistent_hole_count = 0;         
+volatile uint16 vision_map_rx_cell_count = 0;      
+volatile uint16 vision_map_last_cell_count = 0;    
+volatile uint16 vision_map_last_hole_count = 0;    
+volatile uint16 vision_map_frame_count = 0;        
+volatile uint16 vision_map_bad_byte_count = 0;     
+volatile uint16 vision_map_head_count = 0;         
+volatile uint32 vision_map_last_rx_time = 0;       
+volatile uint16 vision_uart1_rx_byte_count = 0;    
+volatile uint16 vision_uart1_map_request_count = 0;
+volatile uint16 vision_uart1_pos_request_count = 0;
 
 // ==========================================
 // 位置接收统计
 // ==========================================
-volatile uint16 vision_pos_rx_byte_count = 0;      // 位置模式接收字节数
-volatile uint16 vision_pos_head_count = 0;         // 位置帧头 'P' 计数
-volatile uint16 vision_pos_frame_count = 0;        // 位置帧计数
-volatile uint16 vision_pos_accept_count = 0;       // 位置接受次数
-volatile uint16 vision_pos_small_ignore_count = 0; // 微小抖动忽略次数
-volatile uint16 vision_pos_jump_ignore_count = 0;  // 跳变忽略次数
-volatile uint16 vision_pos_bad_tail_count = 0;     // 错误尾字节计数
-volatile uint16 vision_pos_stray_byte_count = 0;   // 游离字节计数
-volatile uint32 vision_pos_last_rx_time = 0;       // 最后位置接收时间
+volatile uint16 vision_pos_rx_byte_count = 0;      
+volatile uint16 vision_pos_head_count = 0;         
+volatile uint16 vision_pos_frame_count = 0;        
+volatile uint16 vision_pos_accept_count = 0;       
+volatile uint16 vision_pos_small_ignore_count = 0; 
+volatile uint16 vision_pos_jump_ignore_count = 0;  
+volatile uint16 vision_pos_bad_tail_count = 0;     
+volatile uint16 vision_pos_stray_byte_count = 0;   
+volatile uint32 vision_pos_last_rx_time = 0;       
 
 // ==========================================
 // UART4 接收数据存储 (数字编号解析)
@@ -69,33 +69,36 @@ volatile uint32 uart4_last_rx_time      = 0;
 // ==========================================
 // 通用状态
 // ==========================================
-volatile uint8  retry_count = 0;  // 重试计数
-volatile uint8  buzzer_flag = 0;  // 蜂鸣器触发标志
+volatile uint8  retry_count = 0;  
+volatile uint8  buzzer_flag = 0;  
 
 // ==========================================
-// FIFO 缓冲区 (已移除无效的 UART1 软件FIFO占用的 512 Bytes)
+// FIFO 缓冲区 
 // ==========================================
-uint8 uart4_get_data[64];    // UART4 FIFO 数据区
-uint8 fifo4_get_data[64];    // UART4 FIFO 读出缓冲
+uint8 uart4_get_data[64];    
+uint8 fifo4_get_data[64];    
 
-uint8 uart1_data = 0;        // UART1 当前字节
-uint8 uart4_data = 0;        // UART4 当前字节
+uint8 uart1_data = 0;        
+uint8 uart4_data = 0;        
 
-uint32 fifo4_data_count = 0; // UART4 FIFO 数据量
+uint32 fifo4_data_count = 0; 
 
-fifo_struct uart4_data_fifo; // UART4 FIFO 结构体
+fifo_struct uart4_data_fifo; 
 
 extern volatile uint32 System_Run_Ms;
 
 // ==========================================
 // 协议解析内部状态
 // ==========================================
-static volatile uint8 rx_mode = 0;            // 接收模式: 0=空闲 1=地图 2=位置
-static uint8 rx_step = 0;                     // 接收步骤 (位置模式字节计数)
-static uint8 rx_row = 0;                      // 当前接收行
-static uint8 rx_col = 0;                      // 当前接收列
-static uint8 pos_buffer[4];                   // 位置帧数据缓冲 [XH, XL, YH, YL]
-static volatile uint8 map_request_sent = 0;   // 地图请求已发送标志
+static volatile uint8 rx_mode = 0;
+static volatile uint8 rx_step = 0;            // 🔴 修复: ISR内修改,须volatile防编译器优化
+static volatile uint8 rx_row = 0;             // 🔴 修复: ISR内修改,须volatile防编译器优化
+static volatile uint8 rx_col = 0;             // 🔴 修复: ISR内修改,须volatile防编译器优化
+static volatile uint8 pos_buffer[4];          // 🔴 修复: ISR内修改,须volatile防编译器优化
+static volatile uint8 map_request_sent = 0;
+
+// 🔴 新增：影子缓冲区，隔离未校验的脏数据
+static uint8 temp_map_buf[MAP_ROWS][MAP_COLS];
 
 // ==========================================
 // 函数名称：uart1_reset_parser
@@ -142,7 +145,7 @@ static void uart1_reset_map_session(void)
     buzzer_flag = 0;
     vision_map_ready = 0;
     vision_map_failed = 0;
-    map_init();  // 🔴 清空旧地图，避免上一轮残留影响显示
+    map_init();  
     memset((uint8 *)map_hole, 1, sizeof(map_hole));
     persistent_hole_count = MAP_ROWS * MAP_COLS;    
     uart1_reset_parser();
@@ -153,10 +156,8 @@ static void uart1_reset_map_session(void)
 // ==========================================
 void my_uart_init(void)
 {
-    // UART1 仅配置硬件，直接查询寄存器，剥离多余的软件 FIFO
     uart_init(UART_1, 115200, UART1_TX_B12, UART1_RX_B13);
 
-    // UART4 保留 FIFO 供透传使用
     fifo_init(&uart4_data_fifo, FIFO_DATA_8BIT, uart4_get_data, 64);
     uart_init(UART_4, 115200, UART4_TX_C16, UART4_RX_C17);
 
@@ -215,10 +216,10 @@ uint8 vision_uart_consume_pos_ready(void)
 // ==========================================
 static void uart1_start_map_frame(void)
 {
-    rx_mode = 1;          
+    rx_mode = 1;
     rx_row = 0;
     rx_col = 0;
-    hole_count = 0;
+    // 移除此处的 hole_count = 0，移至提交阶段计算
     vision_map_rx_cell_count = 0;
     vision_map_head_count++;
     vision_map_last_rx_time = System_Run_Ms;
@@ -248,6 +249,46 @@ static void uart1_finish_map_frame(void)
     vision_map_retry_count = retry_count;
 }
 
+// 🔴 新增：影子缓冲区校验通过后，提交到真实地图
+static void uart1_commit_map_frame(void)
+{
+    hole_count = 0; // 重新统计本帧的空洞数
+
+    for (uint8 r = 0; r < MAP_ROWS; r++)
+    {
+        for (uint8 c = 0; c < MAP_COLS; c++)
+        {
+            uint8 data = temp_map_buf[r][c];
+            uint8 old_val = map_get_grid(r, c);
+
+            if (data == '?')
+            {
+                hole_count++;
+                if (map_hole[r][c] == 1)
+                {
+                    map_set_grid(r, c, '?');
+                }
+            }
+            else
+            {
+                // 特征锁存机制：由影子缓冲区向真实地图合并
+                if (map_hole[r][c] == 1 || (data != '-' && old_val == '-'))
+                {
+                    map_set_grid(r, c, data);
+                    if (map_hole[r][c] == 1)
+                    {
+                        map_hole[r][c] = 0;
+                        persistent_hole_count--;
+                    }
+                }
+            }
+        }
+    }
+
+    // 合并完成后，执行帧结算
+    uart1_finish_map_frame();
+}
+
 static uint8 uart1_is_map_cell(uint8 data)
 {
     return (data == '#' || data == '@' || data == '$' ||
@@ -259,40 +300,30 @@ static void uart1_handle_map_byte(uint8 data)
     if (data == 'N')
     {
         vision_map_last_rx_time = System_Run_Ms;
-        uart1_finish_map_frame();
+
+        // 🔴 核心修复：必须是精准的 192 字节（MAP_ROWS * MAP_COLS）才提交
+        if (vision_map_rx_cell_count == (MAP_ROWS * MAP_COLS))
+        {
+            uart1_commit_map_frame();
+        }
+        else
+        {
+            // 长度不匹配（发生丢包错位），直接抛弃这帧数据，防止污染地图
+            vision_map_bad_byte_count++;
+            rx_mode = 0;
+        }
         return;
     }
 
     if (!uart1_is_map_cell(data) || rx_row >= MAP_ROWS)
     {
         vision_map_bad_byte_count++;
-        rx_mode = 0; // 发生误码丢弃整帧，防止几何错位
+        rx_mode = 0;
         return;
     }
 
-    if (data == '?')
-    {
-        hole_count++;
-
-        // '?' 只表示该格本帧未识别成功。
-        // 如果该格从未收到过有效结果，可以显示为 '?'。
-        // 如果之前已经识别成功，不能用 '?' 覆盖历史有效格子。
-        if (map_hole[rx_row][rx_col] == 1)
-        {
-            map_set_grid(rx_row, rx_col, '?');
-        }
-    }
-    else
-    {
-        // 非 '?' 才是真正有效的地图识别结果。
-        map_set_grid(rx_row, rx_col, data);
-
-        if (map_hole[rx_row][rx_col] == 1)
-        {
-            map_hole[rx_row][rx_col] = 0;
-            persistent_hole_count--;
-        }
-    }
+    // 🔴 暂存入影子缓冲区，不直接干涉真实地图
+    temp_map_buf[rx_row][rx_col] = data;
 
     vision_map_rx_cell_count++;
     vision_map_last_rx_time = System_Run_Ms;
@@ -321,7 +352,6 @@ static void uart1_handle_pos_byte(uint8 data)
         Vision_Raw_Pos_Y = (uint16)((pos_buffer[2] << 8) | pos_buffer[3]);
         vision_pos_frame_count++;
 
-        // 🔴 直接接受原始坐标, 不做过滤 (过滤交给上层投票)
         Vision_Pos_X = Vision_Raw_Pos_X;
         Vision_Pos_Y = Vision_Raw_Pos_Y;
         Vision_Last_Update_Time = System_Run_Ms;
@@ -341,7 +371,6 @@ static void uart1_handle_pos_byte(uint8 data)
 // ==========================================
 void my_uart1_callback(void)
 {
-    // 内联模式检测，彻底消除 ISR 内频繁调用的函数进出栈开销
     static uint8 last_mode = UART1_MODE_SUSPEND;
     if (last_mode != uart1_mode)
     {
@@ -402,7 +431,7 @@ void my_uart1_callback(void)
 }
 
 // ==========================================================
-// UART4 回调 — 包头$ / 数据(ASCII数字) / 包尾! 状态机
+// UART4 回调 — 修复：鲁棒的状态机
 // ==========================================================
 void my_uart4_callback(void)
 {
@@ -410,28 +439,20 @@ void my_uart4_callback(void)
     static uint8 rx_value = 0;
     static uint8 has_digit = 0;
 
-    // 🔴 ISR极简原则: 只做字节读入+状态机解析，不做FIFO/透传/阻塞发送
     if (uart_query_byte(UART_4, &uart4_data) != 0)
     {
-        // 🔴 物理层统计 (每收到一个字节就更新)
         uart4_rx_byte_count++;
         uart4_last_byte = uart4_data;
         uart4_last_rx_time = System_Run_Ms;
 
-        // 透传队列写入 — 已禁用 (ISR内不应做FIFO操作，且DEBUG_UART_INDEX=UART_1会污染ART1摄像头协议)
-        // fifo_write_buffer(&uart4_data_fifo, &uart4_data, 1);
-
-        if (rx_state == 0)
+        // 🔴 修复：强制截断拦截 '$'，防止被内部状态机意外吞噬导致连续帧丢失
+        if (uart4_data == '$')
         {
-            if (uart4_data == '$')
-            {
-                rx_state  = 1;
-                rx_value  = 0;
-                has_digit = 0;
-            }
-            // 非'$'的游离字节不计入 bad_frame (可能是噪声)
+            rx_state  = 1;
+            rx_value  = 0;
+            has_digit = 0;
         }
-        else
+        else if (rx_state == 1)
         {
             if (uart4_data >= '0' && uart4_data <= '9')
             {
@@ -443,7 +464,7 @@ void my_uart4_callback(void)
                 else
                 {
                     rx_state = 0;
-                    uart4_bad_frame_count++;  // 🔴 数值溢出
+                    uart4_bad_frame_count++;  
                 }
             }
             else if (uart4_data == '!')
@@ -451,30 +472,22 @@ void my_uart4_callback(void)
                 if (has_digit && rx_value <= UART4_MAX_VALID_NUM)
                 {
                     uart4_received_number = rx_value;
-                    uart4_last_number     = rx_value;  // 🔴 最后成功解析的数字
-                    uart4_valid_frame_count++;          // 🔴 成功帧计数
+                    uart4_last_number     = rx_value;  
+                    uart4_valid_frame_count++;          
                 }
                 else
                 {
-                    uart4_bad_frame_count++;  // 🔴 无效帧 (无数值或超范围)
+                    uart4_bad_frame_count++;  
                 }
                 rx_state = 0;
             }
             else
             {
                 rx_state = 0;
-                uart4_bad_frame_count++;  // 🔴 非法字符中断帧
+                uart4_bad_frame_count++;  
             }
         }
     }
-
-    // 透传已禁用 — 原代码阻塞写入 UART_1 (DEBUG_UART_INDEX), 会污染ART1摄像头协议
-    // fifo4_data_count = fifo_used(&uart4_data_fifo);
-    // if(fifo4_data_count != 0)
-    // {
-    //     fifo_read_buffer(&uart4_data_fifo, fifo4_get_data, &fifo4_data_count, FIFO_READ_AND_CLEAN);
-    //     uart_write_buffer(DEBUG_UART_INDEX, fifo4_get_data, fifo4_data_count);
-    // }
 }
 
 // ==========================================

@@ -27,23 +27,7 @@ Project File Date:  07/09/2026
 <h2>Output:</h2>
 *** Using Compiler 'V6.23', folder: 'D:\Keil\Keil_v5\ARM\ARMCLANG\Bin'
 Build target 'nor_sdram_zf_dtcm'
-../code/move_strategy.c(710): warning: incompatible pointer types passing 'char (*)[16]' to parameter of type 'uint8 (*)[16]' (aka 'unsigned char (*)[16]') [-Wincompatible-pointer-types]
-  710 |     uint16 path_len = astar_search(map, start, end, raw_path, is_8_way);
-      |                                    ^~~
-../code/move_strategy.c(127): note: passing argument to parameter 'map' here
-  127 | uint16 astar_search(uint8 map[MAP_ROWS][MAP_COLS], GridPos_t start, GridPos_t end, GridPos_t *raw_path, uint8 is_8_way)
-      |                           ^
-../code/move_strategy.c(1800): warning: incompatible pointer types passing 'char (*)[16]' to parameter of type 'uint8 (*)[16]' (aka 'unsigned char (*)[16]') [-Wincompatible-pointer-types]
- 1800 |     uint16 path_len = astar_search(map, *player, target, mr_raw_path, 0); // 4方向
-      |                                    ^~~
-../code/move_strategy.c(127): note: passing argument to parameter 'map' here
-  127 | uint16 astar_search(uint8 map[MAP_ROWS][MAP_COLS], GridPos_t start, GridPos_t end, GridPos_t *raw_path, uint8 is_8_way)
-      |                           ^
-2 warnings generated.
-compiling move_strategy.c...
-linking...
-Program Size: Code=64252 RO-data=16744 RW-data=784 ZI-data=281592  
-".\Objects\rt1064.axf" - 0 Error(s), 2 Warning(s).
+".\Objects\rt1064.axf" - 0 Error(s), 0 Warning(s).
 
 <h2>Software Packages used:</h2>
 
@@ -56,7 +40,7 @@ Package Vendor: NXP
   D:/Keil/Arm/Packs/NXP/MIMXRT1064_DFP/19.0.0/devices/MIMXRT1064
 
 <h2>Collection of Component Files used:</h2>
-Build Time Elapsed:  00:00:04
+Build Time Elapsed:  00:00:01
 </pre>
 </body>
 </html>

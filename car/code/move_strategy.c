@@ -85,8 +85,11 @@ static inline uint16 calc_h_cost(int8 r1, int8 c1, int8 r2, int8 c2, uint8 is_8_
 // ==========================================
 // A* 最小堆辅助 — 操作 astar_heap[], 按 Node_Pool[].f_cost 排序
 // ==========================================
+// 🔴 修复 2026-07-12: 堆容量扩大为 TOTAL_STATES*2，防止 better-path 重入堆溢出
+//    同一节点可因更优 g_cost 被多次 push，极端迷宫下 push 总数 > TOTAL_STATES
+#define ASTAR_HEAP_CAPACITY (TOTAL_STATES * 2)
 static void astar_heap_push(int16 *heap, uint16 *size, int16 node_idx) {
-    if (*size >= TOTAL_STATES) return;  // 容量保护: 防御重复入堆溢出
+    if (*size >= ASTAR_HEAP_CAPACITY) return;  // 容量保护: 防御重复入堆溢出
     uint16 i = (*size)++;
     heap[i] = node_idx;
     while (i > 0) {
@@ -127,7 +130,7 @@ static int16 astar_heap_pop(int16 *heap, uint16 *size) {
 uint16 astar_search(uint8 map[MAP_ROWS][MAP_COLS], GridPos_t start, GridPos_t end, GridPos_t *raw_path, uint8 is_8_way)
 {
     memset(Node_Pool, 0, sizeof(Node_Pool));
-    static int16 astar_heap[TOTAL_STATES]; // 最小堆 (存节点池索引)
+    static int16 astar_heap[ASTAR_HEAP_CAPACITY]; // 🔴 修复: 扩容为 TOTAL_STATES*2
     uint16 heap_size = 0;
 
     // 初始化起点节点
@@ -585,20 +588,23 @@ static void update_pos_by_move(GridPos_t *player, GridPos_t *box, CarMoveResult 
 // ==========================================
 // 函数名称：merge_manhattan_path
 // 函数功能：将单步移动合并到分段路径中
-//           连续同方向合并 steps，方向变化则新起一段
+//           连续同方向 + 同 is_push 合并 steps
+//           🔴 修改 2026-07-12: 新增 is_push 参数, 推/走不合并到同一段
 // ==========================================
-static void merge_manhattan_path(CarMoveResult *result, int8 dx, int8 dy) {
+static void merge_manhattan_path(CarMoveResult *result, int8 dx, int8 dy, uint8 is_push) {
     if (result->seg_count == 0) {
         result->segments[0].dx = dx;
         result->segments[0].dy = dy;
         result->segments[0].steps = 1;
+        result->segments[0].is_push = is_push;
         result->seg_count = 1;
         result->total_dx = dx;
         result->total_dy = dy;
         return;
     }
     CarMoveSegment *last_seg = &result->segments[result->seg_count - 1];
-    if (last_seg->dx == dx && last_seg->dy == dy) {
+    // 🔴 方向相同 AND is_push 相同才合并, 推/走边界强制新起一段
+    if (last_seg->dx == dx && last_seg->dy == dy && last_seg->is_push == is_push) {
         last_seg->steps++;
         result->total_dx += dx;
         result->total_dy += dy;
@@ -607,6 +613,7 @@ static void merge_manhattan_path(CarMoveResult *result, int8 dx, int8 dy) {
             result->segments[result->seg_count].dx = dx;
             result->segments[result->seg_count].dy = dy;
             result->segments[result->seg_count].steps = 1;
+            result->segments[result->seg_count].is_push = is_push;
             result->seg_count++;
             result->total_dx += dx;
             result->total_dy += dy;
@@ -617,25 +624,33 @@ static void merge_manhattan_path(CarMoveResult *result, int8 dx, int8 dy) {
 // ==========================================
 // 函数名称：backtrack_to_move_result
 // 函数功能：从 PushAStarState 队列回溯路径 → CarMoveResult
+//           🔴 修改 2026-07-12: 比较父子状态箱子坐标, 标记 is_push
+//              推箱步: 箱子坐标变化 (车推着箱子一起移动)
+//              走路步: 箱子坐标不变 (车空载绕行)
 // ==========================================
 static void backtrack_to_move_result(PushAStarState *queue, int end_idx, CarMoveResult *result) {
     memset(result, 0, sizeof(CarMoveResult));
     int idx = end_idx;
     static int8 path_dx[512];
     static int8 path_dy[512];
+    static uint8 path_is_push[512];  // 🔴 新增: 记录每步是否推箱子
     uint16 path_len = 0;
 
     while (idx != -1 && path_len < 512) {
         if (queue[idx].parent != -1) {
+            int parent_idx = queue[idx].parent;
             path_dx[path_len] = queue[idx].dx;
             path_dy[path_len] = queue[idx].dy;
+            // 🔴 箱子坐标变化 = 推箱子步
+            path_is_push[path_len] = (queue[idx].box.row != queue[parent_idx].box.row ||
+                                       queue[idx].box.col != queue[parent_idx].box.col);
             path_len++;
         }
         idx = queue[idx].parent;
     }
 
     for (int i = (int)path_len - 1; i >= 0; i--) {
-        merge_manhattan_path(result, path_dx[i], path_dy[i]);
+        merge_manhattan_path(result, path_dx[i], path_dy[i], path_is_push[i]);
     }
 }
 
@@ -707,13 +722,13 @@ static uint8 move_astar_from_mode(char map[MAP_ROWS][MAP_COLS],
     static GridPos_t raw_path[TOTAL_MAP_NODES];
     memset(move_result, 0, sizeof(CarMoveResult));
 
-    uint16 path_len = astar_search(map, start, end, raw_path, is_8_way);
+    uint16 path_len = astar_search((uint8 (*)[MAP_COLS])map, start, end, raw_path, is_8_way);
     if (path_len == 0) return 0;
 
     for (uint16 i = 0; i < path_len - 1; i++) {
         int8 dy = raw_path[i + 1].row - raw_path[i].row;
         int8 dx = raw_path[i + 1].col - raw_path[i].col;
-        merge_manhattan_path(move_result, dx, dy);
+        merge_manhattan_path(move_result, dx, dy, 0);  // 🔴 纯空载走路, is_push=0
     }
 
     return 1;
@@ -1567,15 +1582,36 @@ uint8 build_correct_pairs(ScannedResult *result, BoxTargetPair *pairs, uint8 max
         }
     }
 
-    // 剩余项处理: 恰好1箱+1目标 → 自动兜底配对
-    if (rem_box_count == 1 && rem_target_count == 1) {
-        if (pair_cnt >= max_pairs) return pair_cnt;
-        pairs[pair_cnt].box_pos    = rem_boxes[0];
-        pairs[pair_cnt].target_pos = rem_targets[0];
+    // 剩余项处理: 贪心最近邻配对 (按曼哈顿距离)
+    // 每次取最近的箱-目标对, 配完一个就移除, 直到某一边耗尽
+    while (rem_box_count > 0 && rem_target_count > 0) {
+        if (pair_cnt >= max_pairs) break;
+
+        uint16 best_dist = 0xFFFF;
+        uint8  best_bi = 0, best_ti = 0;
+        for (uint8 bi = 0; bi < rem_box_count; bi++) {
+            for (uint8 ti = 0; ti < rem_target_count; ti++) {
+                uint16 d = (uint16)(abs((int)rem_boxes[bi].row - (int)rem_targets[ti].row)
+                                  + abs((int)rem_boxes[bi].col - (int)rem_targets[ti].col));
+                if (d < best_dist) {
+                    best_dist = d;
+                    best_bi = bi;
+                    best_ti = ti;
+                }
+            }
+        }
+
+        pairs[pair_cnt].box_pos    = rem_boxes[best_bi];
+        pairs[pair_cnt].target_pos = rem_targets[best_ti];
         pair_cnt++;
+
+        // 移除已配对项 (swap+pop)
+        rem_boxes[best_bi]   = rem_boxes[rem_box_count - 1];
+        rem_targets[best_ti] = rem_targets[rem_target_count - 1];
+        rem_box_count--;
+        rem_target_count--;
     }
-    // 剩余项数量不等 (如3箱2目标) → 不阻塞流程
-    // 已按ID配对的直接使用, 未匹配项不推送, 流程继续
+    // 剩余项数量不等 (如3箱2目标) → 不阻塞流程, 已配对项直接使用
 
     return pair_cnt;
 }
@@ -1768,6 +1804,107 @@ static uint8 select_shortest_pair_order(char base_map[MAP_ROWS][MAP_COLS],
 // push_box_plan 内部路点记录
 // =======================================================================
 
+// =======================================================================
+// 🔴🔴🔴 plan_flush_segments_hybrid — 混合滤波: 空载8方向重搜索+推载正交 🔴🔴🔴
+// 改动说明: 将 push_box_astar 的带 is_push 标记的路径段转换为米制路点。
+//           空载段 (is_push=0): 用 plan_free_navigation (8方向A*+拉绳平滑)
+//                              从源头生成对角线路径, 解决4方向A*直角折线问题。
+//                              失败时兜底回退到原拉绳平滑。
+//           推载段 (is_push=1): 用正交滤波 → 保持推箱子所需的网格轴线对齐
+// 输入: result    = push_box_astar 返回的路径段 (带 is_push 标记)
+//       start_row/col = 起点网格坐标
+//       map       = 工作地图 (用于8方向A*障碍检测)
+// 输出: Global_Nav_Path (追加米制路点)
+// 注意: 函数假设 Global_Nav_Path 已有起点路点 (由调用者设置)
+// =======================================================================
+static void plan_flush_segments_hybrid(CarMoveResult *result, int8 start_row, int8 start_col,
+                                        char map[MAP_ROWS][MAP_COLS]) {
+    if (result->seg_count == 0) return;
+
+    int8 row = start_row;
+    int8 col = start_col;
+
+    uint8 si = 0;
+    while (si < result->seg_count) {
+        uint8 is_push = result->segments[si].is_push;
+
+        // ---- 收集同类型连续段为 GridPos_t 数组 ----
+        static GridPos_t group_path[TOTAL_MAP_NODES + 512];
+        uint16 group_len = 0;
+        group_path[group_len].row = row;
+        group_path[group_len].col = col;
+        group_len++;
+
+        while (si < result->seg_count && result->segments[si].is_push == is_push) {
+            for (uint8 st = 0; st < result->segments[si].steps; st++) {
+                row += result->segments[si].dy;
+                col += result->segments[si].dx;
+                if (group_len < TOTAL_MAP_NODES + 512) {
+                    group_path[group_len].row = row;
+                    group_path[group_len].col = col;
+                    group_len++;
+                }
+            }
+            si++;
+        }
+
+        if (group_len <= 1) continue;
+
+        if (is_push) {
+            // ---- 推载段: 正交滤波 (保持精确网格对齐) ----
+            // filter_orthogonal 会重置 Global_Nav_Path, 先保存后追加
+            Waypoint_Path_t saved = Global_Nav_Path;
+            filter_orthogonal(group_path, group_len);
+            // filter_orthogonal 的第 0 个路点是 group 起点, 与已追加的终点重复
+            // → 跳过第 0 个, 把剩余路点合并回 saved
+            if (Global_Nav_Path.count > 1) {
+                for (uint8 k = 1; k < Global_Nav_Path.count && saved.count < MAX_WAYPOINTS; k++) {
+                    saved.points[saved.count] = Global_Nav_Path.points[k];
+                    saved.count++;
+                }
+            }
+            Global_Nav_Path = saved;
+        } else {
+            // ---- 🔴🔴🔴 空载段: 8方向A*重搜索 + 拉绳平滑 (最优对角线路径) 🔴🔴🔴 ----
+            // 改动说明: 原先仅对 push_box_astar 产出的4方向路径做拉绳平滑,
+            //          但4方向A*本身无法生成对角线连通, 拉绳受限于保守的视线检测,
+            //          导致开阔区域仍走出直角折线。
+            //          现在用 plan_free_navigation 重新以8方向搜索空载段起终点,
+            //          从源头生成对角线路径, 再经拉绳平滑进一步减少路点。
+            // 摄像头适配: 无 (纯主板路径优化)
+            Waypoint_Path_t saved = Global_Nav_Path;
+
+            int8 seg_start_row = group_path[0].row;
+            int8 seg_start_col = group_path[0].col;
+            int8 seg_end_row   = group_path[group_len - 1].row;
+            int8 seg_end_col   = group_path[group_len - 1].col;
+
+            // 使用 8 方向 A* + 拉绳平滑重新规划空载段
+            if (plan_free_navigation((uint8 (*)[MAP_COLS])map,
+                                     seg_start_row, seg_start_col,
+                                     seg_end_row, seg_end_col)) {
+                // plan_free_navigation 写入 Global_Nav_Path, 跳过第 0 个路点 (与已追加的终点重复)
+                if (Global_Nav_Path.count > 1) {
+                    for (uint8 k = 1; k < Global_Nav_Path.count && saved.count < MAX_WAYPOINTS; k++) {
+                        saved.points[saved.count] = Global_Nav_Path.points[k];
+                        saved.count++;
+                    }
+                }
+            } else {
+                // 🔴 兜底: 8方向A*失败时回退到拉绳平滑 (原4方向路径)
+                filter_string_pulling((uint8 (*)[MAP_COLS])map, group_path, group_len);
+                if (Global_Nav_Path.count > 1) {
+                    for (uint8 k = 1; k < Global_Nav_Path.count && saved.count < MAX_WAYPOINTS; k++) {
+                        saved.points[saved.count] = Global_Nav_Path.points[k];
+                        saved.count++;
+                    }
+                }
+            }
+            Global_Nav_Path = saved;
+        }
+    }
+}
+
 // 记录一个网格位置（去重连续重复）
 static void plan_record_pos(int8 row, int8 col) {
     if (plan_raw_count > 0) {
@@ -1797,7 +1934,7 @@ static void plan_record_segments(CarMoveResult *r, int8 *row, int8 *col) {
 // 返回: 1=成功 (player 已更新为 target), 0=无路径
 static uint8 move_and_record_path(char map[MAP_ROWS][MAP_COLS], GridPos_t *player, GridPos_t target) {
     static GridPos_t mr_raw_path[TOTAL_MAP_NODES];
-    uint16 path_len = astar_search(map, *player, target, mr_raw_path, 0); // 4方向
+    uint16 path_len = astar_search((uint8 (*)[MAP_COLS])map, *player, target, mr_raw_path, 0); // 4方向
     if (path_len == 0) return 0;
 
     // 跳过起点 [0]，从 [1] 开始记录
@@ -2167,16 +2304,26 @@ uint8 push_box_plan_from_scout(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *i
     }
 
     // ==== 4. 执行推箱子: 3 箱以内枚举顺序, 选择能全部推完且时间代价最短的方案 ====
+    // 🔴 若全量配对失败 → 降级回退到仅ID匹配的配对 (跳过自动配对的未知项)
+    // 🔴 best_result/best_map 声明在块外, 供后续 plan_flush_segments_hybrid 使用
+    CarMoveResult best_result;
+    char best_map[MAP_ROWS][MAP_COLS];
+    memset(&best_result, 0, sizeof(best_result));
+    memset(best_map, 0, sizeof(best_map));
     {
-        CarMoveResult best_result;
-        char best_map[MAP_ROWS][MAP_COLS];
         uint32 best_cost = 0xFFFFFFFFu;
         uint8 found_best = 0;
         uint8 attempt = 0;
+        uint8 retry_with_id_only = 0;
+        uint8 orig_pair_cnt = pair_cnt;
         #define MAX_RETRY_ATTEMPTS 128
 
+    push_retry:
         memset(&best_result, 0, sizeof(best_result));
         memset(best_map, 0, sizeof(best_map));
+        best_cost = 0xFFFFFFFFu;
+        found_best = 0;
+        attempt = 0;
 
         while (attempt < MAX_RETRY_ATTEMPTS) {
             uint8 ok = 0;
@@ -2223,7 +2370,6 @@ uint8 push_box_plan_from_scout(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *i
                 uint8 advanced = 0;
                 for (int8 m = (int8)multi_cnt - 1; m >= 0; m--) {
                     if (next_permutation(multi_id_cur[m], multi_id_count[m])) {
-                        // 成功前进 → 重建该 ID 的 pairs[] 目标
                         uint8 id    = multi_id_list[m];
                         uint8 start = multi_id_start[m];
                         for (uint8 bi = 0; bi < multi_id_count[m]; bi++) {
@@ -2233,8 +2379,6 @@ uint8 push_box_plan_from_scout(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *i
                         advanced = 1;
                         break;
                     } else {
-                        // 该 ID 排列穷尽 → 重置为初始排列, 进位到前一个 ID
-                        // (next_permutation 返回 0 时数组已回到升序)
                         uint8 id    = multi_id_list[m];
                         uint8 start = multi_id_start[m];
                         for (uint8 bi = 0; bi < multi_id_count[m]; bi++) {
@@ -2247,6 +2391,29 @@ uint8 push_box_plan_from_scout(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *i
             }
             attempt++;
         }
+
+        // 🔴 降级回退: 全量配对失败时, 仅用ID匹配的配对再试一次
+        if (!found_best && !retry_with_id_only) {
+            uint8 id_pair_count = 0;
+            for (uint8 id = 0; id <= 9; id++) {
+                uint8 nb = scanned.box_count[id];
+                uint8 nt = scanned.target_count[id];
+                id_pair_count += (nb < nt) ? nb : nt;
+            }
+            if (id_pair_count > 0 && id_pair_count < orig_pair_cnt) {
+                // 重建配对 (仅保留ID匹配项)
+                BoxTargetPair fresh_pairs[16];
+                uint8 fresh_cnt = build_correct_pairs(&scanned, fresh_pairs, 16);
+                if (fresh_cnt > id_pair_count) fresh_cnt = id_pair_count;
+                if (fresh_cnt > 0) {
+                    memcpy(pairs, fresh_pairs, fresh_cnt * sizeof(BoxTargetPair));
+                    pair_cnt = fresh_cnt;
+                    push_plan_pair_count = fresh_cnt;
+                    retry_with_id_only = 1;
+                    goto push_retry;
+                }
+            }
+        }
         #undef MAX_RETRY_ATTEMPTS
 
         if (!found_best) {
@@ -2255,14 +2422,21 @@ uint8 push_box_plan_from_scout(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *i
         }
 
         memcpy(saved_working_map, best_map, sizeof(saved_working_map));
-        plan_raw_count = 0;
-        memset(plan_raw_path, 0, sizeof(plan_raw_path));
-        plan_record_pos(player.row, player.col);
-        plan_record_segments(&best_result, &player.row, &player.col);
     }
 
-    // ==== 5. 输出 → Global_Nav_Path ====
-    plan_flush_to_nav_path();
+    // ==== 5. 输出 → Global_Nav_Path (混合滤波: 空载拉绳+推载正交) ====
+    // 🔴 修改 2026-07-12: 用混合滤波替代 filter_orthogonal
+    //    空载段 (is_push=0) → 拉绳平滑 → 可走对角线
+    //    推载段 (is_push=1) → 正交滤波 → 保持网格轴线对齐
+    {
+        float sx, sy;
+        map_grid_to_meter(player.row, player.col, &sx, &sy);
+        Global_Nav_Path.points[0].target_x = sx;
+        Global_Nav_Path.points[0].target_y = sy;
+        Global_Nav_Path.points[0].target_yaw = -1.0f;
+        Global_Nav_Path.count = 1;
+    }
+    plan_flush_segments_hybrid(&best_result, player.row, player.col, saved_working_map);
 
     if (Global_Nav_Path.count == 0) { push_plan_fail_reason = 7; return 0; }
     return 1;
@@ -2483,10 +2657,6 @@ uint8 fast_push_plan(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *items, uint
     }
 
     // ==== 5. 记录路径 + 执行推箱子 ====
-    plan_raw_count = 0;
-    memset(plan_raw_path, 0, sizeof(plan_raw_path));
-    plan_record_pos(player.row, player.col);
-
     {
         CarMoveResult final_result;
         memset(&final_result, 0, sizeof(CarMoveResult));
@@ -2498,12 +2668,19 @@ uint8 fast_push_plan(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *items, uint
             return 0;
         }
 
-        plan_record_segments(&final_result, &player.row, &player.col);
+        // 🔴 混合滤波输出: 空载段拉绳平滑(对角线), 推载段正交(保持对齐)
+        {
+            float sx, sy;
+            map_grid_to_meter(player.row, player.col, &sx, &sy);
+            Global_Nav_Path.points[0].target_x = sx;
+            Global_Nav_Path.points[0].target_y = sy;
+            Global_Nav_Path.points[0].target_yaw = -1.0f;
+            Global_Nav_Path.count = 1;
+        }
+        plan_flush_segments_hybrid(&final_result, player.row, player.col, saved_working_map);
     }
 
     // ==== 6. 输出 → Global_Nav_Path ====
-    plan_flush_to_nav_path();
-
     if (Global_Nav_Path.count == 0) { push_plan_fail_reason = 7; return 0; }
     return 1;
 }

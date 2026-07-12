@@ -62,7 +62,7 @@ float Encoder_Pos_Y = 0.0f;
 
 // ---- 初始位姿 (car_pose_init 使用) ----
 float Car_Start_X   = 0.165f;            // 初始 X 坐标 (m)
-float Car_Start_Y   = 1.244f;             // 初始 Y 坐标 (m)
+float Car_Start_Y   = 1.242f;             // 初始 Y 坐标 (m)
 float Car_Start_Yaw = 270.0f;           // 初始偏航角 (度)
 
 // ---- 实时位置 ----

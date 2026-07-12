@@ -152,10 +152,13 @@ typedef struct {
 } PushAStarState;
 
 // ---- 小车移动路径段 ----
+// 🔴 修改 2026-07-12: 增加 is_push 标志, 用于混合滤波:
+//    is_push=1 → 推箱子段(保持正交)  is_push=0 → 空载走路段(可拉绳平滑)
 typedef struct {
     int8  dx;
     int8  dy;
     uint8 steps;
+    uint8 is_push;   // 🔴 1=正在推箱子, 0=空载走路
 } CarMoveSegment;
 
 typedef struct {

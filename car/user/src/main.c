@@ -12,7 +12,7 @@
 #include "car_control.h"
 #include "art_uart.h"
 #include "map_unify.h"
-#include "wireless_uart.h"
+//#include "wireless_uart.h"                  // 已失能: 无线串口调试不再使用
 #include "motor_control.h"
 #include "encoder.h"
 #include "beep.h"
@@ -24,7 +24,7 @@
 // 外部引用 — 系统与状态
 // ==========================================
 extern volatile uint32 System_Run_Ms;
-uint32 Last_Oscilloscope_Time = 0;           // 虚拟示波器上次发送时间戳
+// uint32 Last_Oscilloscope_Time = 0;        // 已失能: 无线示波器
 extern volatile uint8 car_flow_state;        // 主状态机 (0~5)
 extern volatile uint8 car_error_code;        // 错误码
 
@@ -393,7 +393,7 @@ int main(void)
     my_encoder_init();                     // 四路编码器 (QTIMER)
     my_uart_init();                        // UART1(摄像头) + UART4(无线)
     my_ips200_init();                      // IPS200 调试屏 (SPI)
-    my_wireless_uart_init();               // 无线调试/虚拟示波器: 4路编码器+4路PWM
+    // my_wireless_uart_init();               // 已失能: 无线串口调试
 
     system_delay_ms(500);                  // 等待传感器稳定
     imu_gyroOffset_init();                 // 陀螺仪零偏校准 (静止)
@@ -423,13 +423,13 @@ int main(void)
         key_task();                       // 按键扫描与响应
         beep_run();                       // 蜂鸣器状态机
         ips200_show();                    // IPS200 调试显示刷新
-        wireless_turn_para();             // 无线调参 (角速度环测试用)
+        // wireless_turn_para();             // 已失能: 无线调参
 
-        // 虚拟示波器 — 20ms 周期发送: 4路编码器 + 4路PWM
-        if(System_Run_Ms - Last_Oscilloscope_Time >= 20)
-        {
-            Last_Oscilloscope_Time = System_Run_Ms;
-            wireless_uart_update();
-        }
+        // 已失能: 无线虚拟示波器
+        // if(System_Run_Ms - Last_Oscilloscope_Time >= 20)
+        // {
+        //     Last_Oscilloscope_Time = System_Run_Ms;
+        //     wireless_uart_update();
+        // }
     }
 }
