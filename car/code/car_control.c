@@ -34,13 +34,13 @@
 // ---- 梯形轨迹规划器物理参数 (示波器测定后固定，X/Y必须解耦) ----
 // 麦轮横移(X)阻力大于纵移(Y)，加速度需降低防滑
 #define TRAPZ_MAX_V_X     0.50f   // X轴最大速度 (m/s)
-#define TRAPZ_MAX_A_X     1.8f    // X轴最大加速度 (m/s²)
-#define TRAPZ_MAX_D_X     2.2f    // X轴最大减速度 (m/s²)
+#define TRAPZ_MAX_A_X     2.0f    // X轴最大加速度 (m/s²)
+#define TRAPZ_MAX_D_X     2.5f    // X轴最大减速度 (m/s²)
 #define TRAPZ_TRACK_KP_X  4.5f    // X轴位置追踪 P 增益 (折中: 2.5偏软/4.5过冲)
 
-#define TRAPZ_MAX_V_Y     0.65f   // Y轴最大速度 (m/s)
-#define TRAPZ_MAX_A_Y     2.8f    // Y轴最大加速度 (m/s²)
-#define TRAPZ_MAX_D_Y     3.2f    // Y轴最大减速度 (m/s²)
+#define TRAPZ_MAX_V_Y     0.60f   // Y轴最大速度 (m/s)
+#define TRAPZ_MAX_A_Y     3.0f    // Y轴最大加速度 (m/s²)
+#define TRAPZ_MAX_D_Y     3.5f    // Y轴最大减速度 (m/s²)
 #define TRAPZ_TRACK_KP_Y  2.5f    // Y轴位置追踪 P 增益
 
 // ---- 四个轮子的目标编码器值 ----
@@ -1344,26 +1344,11 @@ void move_state_machine(void)
                         scout_scan_timeout = 0;
                         scout_wait_scan = 1;
                     } else {
-                        // 🔴 返航到达: 最高优先级, 不受 special_element 限制, 强制快照
+                        // 🔴 仅返航点和地图接收点(GOTO_FINAL)执行视觉快照, 其余一律跳过
                         if (Vision_Trim_Enable
                             && Vision_Last_Update_Time > 0
-                            && car_flow_state == CAR_FLOW_EXEC_RETURN_HOME) {
-                            if (car_is_really_slow_for_snapshot()) {
-                                vision_vote_start();
-                                action_state = 5;
-                            }
-                        } else if (car_near_special_element()) {
-                            // 受限: 八邻域有特殊元素, 不快照
-                            Nav_Curr_Waypoint++;
-                            action_state = 1;
-                        } else if (car_near_wall()) {
-                            // 受限: 四邻域有墙, 不快照
-                            Nav_Curr_Waypoint++;
-                            action_state = 1;
-                        } else if (Vision_Trim_Enable
-                                   && Vision_Last_Update_Time > 0
-                                   && waypoint_has_direction_change(Nav_Curr_Waypoint)) {
-                            // 🔴 方向切换点: 等待停稳后快照
+                            && (car_flow_state == CAR_FLOW_EXEC_RETURN_HOME
+                                || car_flow_state == CAR_FLOW_EXEC_GOTO_FINAL)) {
                             if (car_is_really_slow_for_snapshot()) {
                                 vision_vote_start();
                                 action_state = 5;
@@ -1398,8 +1383,13 @@ void move_state_machine(void)
                     uart4_received_number = 0xFF;
                     scout_scan_timeout = 0;
                     scout_wait_scan = 1;
+                } else if (Vision_Trim_Enable
+                           && Vision_Last_Update_Time > 0
+                           && car_flow_state == CAR_FLOW_EXEC_GOTO_FINAL) {
+                    // 🔴 地图接收点 (0.5,1.3) 旋转到位后快照
+                    vision_vote_start();
+                    action_state = 5;
                 } else {
-                    // 旋转完成, 直接推进 (不快照)
                     Nav_Curr_Waypoint++;
                     action_state = 1;
                 }
