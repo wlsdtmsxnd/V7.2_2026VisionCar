@@ -141,5 +141,6 @@ void waypoint_clear(void);
 void waypoint_add(float x, float y, float yaw);
 void move_state_machine(void);
 void system_1ms_interrupt_scheduler(void);
+void vision_state_reset(void);    // 🔴 每次发车时清除残留视觉融合状态
 
 #endif

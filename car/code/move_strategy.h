@@ -172,24 +172,24 @@ typedef struct {
 extern const GridPos_t dir_offset[DIR_CNT];
 
 // ---- 地图扫描与子图生成 ----
-uint8 scan_bombs(char map[MAP_ROWS][MAP_COLS], GridPos_t *bombs, uint8 max_bombs);
-void  generate_sub_map_from_map(char sub_map[MAP_ROWS][MAP_COLS], char src_map[MAP_ROWS][MAP_COLS],
+uint8 scan_bombs(uint8 map[MAP_ROWS][MAP_COLS], GridPos_t *bombs, uint8 max_bombs);
+void  generate_sub_map_from_map(uint8 sub_map[MAP_ROWS][MAP_COLS], uint8 src_map[MAP_ROWS][MAP_COLS],
                                 BoxTargetPair *curr_pair, BoxTargetPair *all_pairs, uint8 pair_cnt, uint8 curr_idx);
 
 // ---- A* 搜索 ----
-uint8 move_astar(char map[MAP_ROWS][MAP_COLS], GridPos_t start, GridPos_t end, CarMoveResult *move_result);
-uint8 push_box_astar(char sub_map[MAP_ROWS][MAP_COLS], GridPos_t player, GridPos_t box, GridPos_t target, CarMoveResult *push_result);
-uint8 push_bomb_astar(char map[MAP_ROWS][MAP_COLS], GridPos_t player, GridPos_t bomb, GridPos_t target_wall, CarMoveResult *result);
+uint8 move_astar(uint8 map[MAP_ROWS][MAP_COLS], GridPos_t start, GridPos_t end, CarMoveResult *move_result);
+uint8 push_box_astar(uint8 sub_map[MAP_ROWS][MAP_COLS], GridPos_t player, GridPos_t box, GridPos_t target, CarMoveResult *push_result);
+uint8 push_bomb_astar(uint8 map[MAP_ROWS][MAP_COLS], GridPos_t player, GridPos_t bomb, GridPos_t target_wall, CarMoveResult *result);
 
 // ---- 炸弹策略 ----
-uint8 find_best_bomb_target(char sub_map[MAP_ROWS][MAP_COLS], char working_map[MAP_ROWS][MAP_COLS],
+uint8 find_best_bomb_target(uint8 sub_map[MAP_ROWS][MAP_COLS], uint8 working_map[MAP_ROWS][MAP_COLS],
                             GridPos_t player, GridPos_t box, GridPos_t target,
                             GridPos_t *bombs, uint8 bomb_cnt, uint8 *bomb_used,
                             uint8 *out_bomb_idx, GridPos_t *out_bomb_dest);
 
 // ---- 地图操作 ----
 uint8 is_outer_wall(uint8 row, uint8 col);
-void  bomb_explode(char map[MAP_ROWS][MAP_COLS], uint8 row, uint8 col);
+void  bomb_explode(uint8 map[MAP_ROWS][MAP_COLS], uint8 row, uint8 col);
 
 // ---- 侦察识别 ----
 uint8 scout_accept_number(uint8 raw, uint8 is_box, uint8 *out_id);
@@ -207,7 +207,7 @@ extern uint8  push_plan_pair_count;         // PC: 可配对数量 (BM & TM 中�
 uint8 build_correct_pairs(ScannedResult *result, BoxTargetPair *pairs, uint8 max_pairs);
 
 // ---- 推箱子主流程 ----
-uint8 box_push_main_with_pairs(char map[MAP_ROWS][MAP_COLS], char working_map[MAP_ROWS][MAP_COLS],
+uint8 box_push_main_with_pairs(uint8 map[MAP_ROWS][MAP_COLS], uint8 working_map[MAP_ROWS][MAP_COLS],
                                CarMoveResult *final_result, BoxTargetPair *pairs, uint8 pair_cnt,
                                GridPos_t start_pos);
 

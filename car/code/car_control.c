@@ -26,6 +26,11 @@
 // ---- 视觉快照融合参数 ----
 #define VISION_COOLDOWN_MAX  1   // 快照间隔: 两次快照之间间隔路点
 
+// ---- 🔴 快照触发前置条件: 底盘低速确认 (编码器实际反馈, 非目标速度) ----
+#define SNAPSHOT_WHEEL_PULSE_TH   3.0f   // 每5ms编码器脉冲阈值 (Filtered_Encoder), 可从2~5调
+#define SNAPSHOT_GLOBAL_VEL_TH    0.03f  // 全局速度阈值 m/s
+#define SNAPSHOT_STOP_CONFIRM_N   3      // 连续 N 个20ms周期低于阈值才认为停稳
+
 // ---- 梯形轨迹规划器物理参数 (示波器测定后固定，X/Y必须解耦) ----
 // 麦轮横移(X)阻力大于纵移(Y)，加速度需降低防滑
 #define TRAPZ_MAX_V_X     0.50f   // X轴最大速度 (m/s)
@@ -115,8 +120,6 @@ static uint8  vision_vote_x_done = 0;     // X确认完成
 static uint8  vision_vote_y_done = 0;     // Y确认完成
 static uint32 vision_vote_start_ms = 0;   // 投票开始时间戳
 static uint8  vision_vote_active = 0;     // 投票进行中
-static uint8  vision_vote_is_forced = 0;  // 本次投票由旋转标志触发 → 失败需回传
-static uint8  vision_rotation_just_done = 0; // 上一个是旋转路点 → 下一个强制视觉
 
 // ---- 视觉误差软吸收 (不硬覆盖, 每20ms逐步注入) ----
 #define VISION_ABSORB_RATE   0.15f    // 每周期吸收比例
@@ -133,7 +136,7 @@ uint8 action_state = 0;           // 路点状态机状态号 (0~5)
 uint8 Nav_Curr_Waypoint = 0;      // 当前路点索引
 
 // ---- 视觉快照融合状态 ----
-uint8 Vision_Trim_Enable = 0;       // 视觉快照使能 (KEY_2切换, 默认关闭/纯编码器模式)
+uint8 Vision_Trim_Enable = 1;       // 视觉快照使能 (KEY_2切换, 默认开启/完赛模式)
 uint8 vision_snapshot_cooldown = 0; // 快照冷却计数 (>0=冷却中, 0=允许快照)
 uint8 vision_snapshot_count = 0;    // 快照生效次数 (调试用)
 
@@ -498,6 +501,63 @@ void encoder_lock_position(void) {
 // ==========================================
 // 视觉相关函数
 // ==========================================
+
+// ---- 🔴 清除残留视觉融合状态 (每次发车调用) ----
+void vision_state_reset(void)
+{
+    vision_corr_x = 0;
+    vision_corr_y = 0;
+    vision_corr_pending = 0;
+    vision_absorb_active = 0;
+    vision_absorb_started_this_segment = 0;
+    vision_vote_active = 0;
+}
+
+// ---- 🔴 底盘低速确认 (编码器实际反馈, 非目标速度) ----
+// 连续 SNAPSHOT_STOP_CONFIRM_N 个20ms周期四轮编码器脉冲和全局速度都低于阈值 → 物理停稳
+// 内部 static 计数器, 返回 true 时自动清零供下次使用
+static uint8 car_is_really_slow_for_snapshot(void)
+{
+    static uint8 slow_count = 0;
+    uint8 wheel_slow = 1;
+
+    for (uint8 i = 0; i < 4; i++) {
+        if (fabsf(Filtered_Encoder[i]) > SNAPSHOT_WHEEL_PULSE_TH) {
+            wheel_slow = 0;
+            break;
+        }
+    }
+
+    if (wheel_slow
+        && fabsf(Global_Vel_X) < SNAPSHOT_GLOBAL_VEL_TH
+        && fabsf(Global_Vel_Y) < SNAPSHOT_GLOBAL_VEL_TH) {
+        if (slow_count < SNAPSHOT_STOP_CONFIRM_N) slow_count++;
+    } else {
+        slow_count = 0;
+    }
+
+    if (slow_count >= SNAPSHOT_STOP_CONFIRM_N) {
+        slow_count = 0;  // 自动清零, 供下次使用
+        return 1;
+    }
+    return 0;
+}
+
+// ---- 🔴 判断当前路点是否为方向切换点 ----
+// 比较前后两段运动向量: 点积 ≤ 0.01 认为方向发生明显变化
+static uint8 waypoint_has_direction_change(uint8 idx)
+{
+    if (idx == 0 || idx + 1 >= Global_Nav_Path.count) return 0;
+
+    float ax = Global_Nav_Path.points[idx].target_x - Global_Nav_Path.points[idx - 1].target_x;
+    float ay = Global_Nav_Path.points[idx].target_y - Global_Nav_Path.points[idx - 1].target_y;
+    float bx = Global_Nav_Path.points[idx + 1].target_x - Global_Nav_Path.points[idx].target_x;
+    float by = Global_Nav_Path.points[idx + 1].target_y - Global_Nav_Path.points[idx].target_y;
+
+    // 点积接近0 (正交) 或负 (反向) → 方向发生明显变化
+    return (ax * bx + ay * by) < 0.01f;
+}
+
 static void vision_vote_start(void)
 {
     vision_uart_enable_position_rx(1);
@@ -541,10 +601,6 @@ static uint8 vision_vote_task(void)
 
     if (System_Run_Ms - vision_vote_start_ms > VISION_VOTE_TIMEOUT_MS) {
         vision_vote_active = 0;
-        if (vision_vote_is_forced) {
-            vision_rotation_just_done = 1;
-            vision_vote_is_forced = 0;
-        }
         return 1;
     }
 
@@ -590,7 +646,6 @@ static uint8 vision_vote_task(void)
         vision_snapshot_cooldown = VISION_COOLDOWN_MAX;
         vision_snapshot_count++;
         vision_vote_active = 0;
-        vision_vote_is_forced = 0;
         beep_count = 1;
         return 1;
     }
@@ -918,6 +973,9 @@ void car_control_main_task(void)
             vision_snapshot_count = 0;
             vision_snapshot_cooldown = 0;
 
+            // ---- 🔴 清除残留视觉融合状态 ----
+            vision_state_reset();
+
             car_pose_init(Car_Start_X, Car_Start_Y, Car_Start_Yaw);
 
             waypoint_clear();
@@ -973,7 +1031,7 @@ void car_control_main_task(void)
                 && Nav_Curr_Waypoint >= Global_Nav_Path.count
                 && action_state == 0)
             {
-                beep_count = 1;
+                // beep_count = 1;  // 🔴 已失能: 仅保留快照蜂鸣, 此处侦察完成提示关闭
                 scout_active = 0;
                 scout_wait_scan = 0;
 
@@ -1079,26 +1137,19 @@ void move_state_machine(void)
                         if (car_near_special_element()) {
                             Nav_Curr_Waypoint++;
                             action_state = 1;
-                        } else if (vision_rotation_just_done) {
-                            vision_rotation_just_done = 0;
-                            vision_vote_is_forced = 1;
-                            if (car_flow_state != CAR_FLOW_EXEC_START_MOVE
-                                && Vision_Trim_Enable && Vision_Last_Update_Time > 0) {
-                                vision_vote_start();
-                                action_state = 5;
-                            } else {
-                                vision_vote_is_forced = 0;
-                                Nav_Curr_Waypoint++;
-                                action_state = 1;
-                            }
                         } else if (vision_snapshot_cooldown > 0) {
                             vision_snapshot_cooldown--;
                             Nav_Curr_Waypoint++;
                             action_state = 1;
-                        } else if (car_flow_state != CAR_FLOW_EXEC_START_MOVE
-                                   && Vision_Trim_Enable && Vision_Last_Update_Time > 0) {
-                            vision_vote_start();
-                            action_state = 5;
+                        } else if (Vision_Trim_Enable
+                                   && Vision_Last_Update_Time > 0
+                                   && waypoint_has_direction_change(Nav_Curr_Waypoint)) {
+                            // 🔴 方向切换点: 等待底盘物理停稳后立即快照
+                            if (car_is_really_slow_for_snapshot()) {
+                                vision_vote_start();
+                                action_state = 5;
+                            }
+                            // else: 不推进 action_state, 继续等 (stay in case 2)
                         } else {
                             Nav_Curr_Waypoint++;
                             action_state = 1;
@@ -1122,15 +1173,18 @@ void move_state_machine(void)
             break;
 
         case 4:
-            if (rotate_finish_flag)
+            // 🔴 旋转完成后等待底盘物理停稳 → 原地快照 (不再延后到下一段)
+            if (rotate_finish_flag && car_is_really_slow_for_snapshot())
             {
                 if (scout_active) {
                     scout_uart4_vote_reset();
                     uart4_received_number = 0xFF;
                     scout_scan_timeout = 0;
                     scout_wait_scan = 1;
+                } else if (Vision_Trim_Enable && Vision_Last_Update_Time > 0) {
+                    vision_vote_start();
+                    action_state = 5;
                 } else {
-                    vision_rotation_just_done = 1;
                     Nav_Curr_Waypoint++;
                     action_state = 1;
                 }

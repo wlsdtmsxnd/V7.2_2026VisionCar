@@ -159,6 +159,9 @@ void key_execute(void)
         vision_snapshot_count = 0;
         vision_snapshot_cooldown = 0;
 
+        // ---- 🔴 清除残留视觉融合状态 ----
+        vision_state_reset();
+
         Run = 1;
     }
 

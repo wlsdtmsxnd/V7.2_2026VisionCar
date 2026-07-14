@@ -344,7 +344,42 @@ void filter_string_pulling(uint8 map[MAP_ROWS][MAP_COLS], GridPos_t *raw_path, u
             if (check_line_of_sight(map,
                     (float)raw_path[curr_idx].row, (float)raw_path[curr_idx].col,
                     (float)raw_path[look_ahead].row, (float)raw_path[look_ahead].col)) {
-                break; // 找到可见的最远点
+
+                // 🔴 2. 直接检查拉绳跳跃本身的 DDA 运动学约束
+                //       与 A* 8方向防穿墙条件实现等价闭环
+                {
+                    int r0 = raw_path[curr_idx].row;
+                    int c0 = raw_path[curr_idx].col;
+                    int r1 = raw_path[look_ahead].row;
+                    int c1 = raw_path[look_ahead].col;
+                    int dr = r1 - r0;
+                    int dc = c1 - c0;
+                    uint8 safe = 1;
+
+                    // 短对角线: 额外检查两个正交角格 (底盘防碰撞核心)
+                    // 防止车体从两个对角墙壁缝隙强行切入 (切角穿模)
+                    if ((dr == 1 || dr == -1) && (dc == 1 || dc == -1)) {
+                        if (!is_walkable(map, r0 + dr, c0))      safe = 0;
+                        if (!is_walkable(map, r0,      c0 + dc)) safe = 0;
+                    }
+
+                    // 通用 DDA 栅格遍历: 检查长直线的中间跨域网格
+                    if (safe && (abs(dr) > 1 || abs(dc) > 1)) {
+                        int steps = (abs(dr) > abs(dc)) ? abs(dr) : abs(dc);
+                        for (int s = 1; s < steps && safe; s++) {
+                            int gr = r0 + (int)((float)dr * (float)s / (float)steps + 0.5f);
+                            int gc = c0 + (int)((float)dc * (float)s / (float)steps + 0.5f);
+                            if (gr < 0 || gr >= MAP_ROWS || gc < 0 || gc >= MAP_COLS) { safe = 0; break; }
+                            if (map[gr][gc] == '#' || map[gr][gc] == '$') { safe = 0; break; }
+                        }
+                    }
+                    if (!safe) {
+                        look_ahead--;  // 穿障碍物 → 放弃这个远点, 继续向前搜索
+                        continue;
+                    }
+                }
+
+                break; // 找到可见且 DDA 安全的最远点
             }
             look_ahead--;
         }
@@ -518,8 +553,8 @@ uint8  push_plan_valid_target_count = 0; // VT: 有效目标数量
 uint8  push_plan_pair_count        = 0;  // PC: 可配对数量
 
 // ---- 内部地图副本 + 跨阶段共享状态 ----
-static char map_data[MAP_ROWS][MAP_COLS];
-static char saved_working_map[MAP_ROWS][MAP_COLS];  // 侦察后保留的地图 (含炸弹效果)
+static uint8 map_data[MAP_ROWS][MAP_COLS];
+static uint8 saved_working_map[MAP_ROWS][MAP_COLS];  // 侦察后保留的地图 (含炸弹效果)
 static GridPos_t saved_origin_pos;                   // 原始起点 (推箱子阶段返回用)
 
 // ---- 推箱子 A* 共享内存 ----
@@ -557,7 +592,7 @@ uint8 is_outer_wall(uint8 row, uint8 col) {
 // 函数功能：炸弹爆炸 — 3×3 范围内的墙壁变为空地
 //           外圈墙壁受保护不炸毁
 // ==========================================
-void bomb_explode(char map[MAP_ROWS][MAP_COLS], uint8 row, uint8 col) {
+void bomb_explode(uint8 map[MAP_ROWS][MAP_COLS], uint8 row, uint8 col) {
     for (int8 dr = -1; dr <= 1; dr++) {
         for (int8 dc = -1; dc <= 1; dc++) {
             int8 nr = (int8)row + dr;
@@ -658,7 +693,7 @@ static void backtrack_to_move_result(PushAStarState *queue, int end_idx, CarMove
 // 函数名称：scan_bombs
 // 函数功能：扫描地图中所有炸弹位置
 // ==========================================
-uint8 scan_bombs(char map[MAP_ROWS][MAP_COLS], GridPos_t *bombs, uint8 max_bombs) {
+uint8 scan_bombs(uint8 map[MAP_ROWS][MAP_COLS], GridPos_t *bombs, uint8 max_bombs) {
     uint8 bomb_cnt = 0;
     for (uint8 r = 0; r < MAP_ROWS; r++) {
         for (uint8 c = 0; c < MAP_COLS; c++) {
@@ -681,11 +716,11 @@ uint8 scan_bombs(char map[MAP_ROWS][MAP_COLS], GridPos_t *bombs, uint8 max_bombs
 //           ⚠️ 其他配对的目标点保留为 '-'（空地）
 //              推箱 A* 可穿过，上位机可能因此误匹配 —— 已知 bug
 // ==========================================
-void generate_sub_map_from_map(char sub_map[MAP_ROWS][MAP_COLS], char src_map[MAP_ROWS][MAP_COLS],
+void generate_sub_map_from_map(uint8 sub_map[MAP_ROWS][MAP_COLS], uint8 src_map[MAP_ROWS][MAP_COLS],
                                 BoxTargetPair *curr_pair, BoxTargetPair *all_pairs, uint8 pair_cnt, uint8 curr_idx) {
     for (uint8 r = 0; r < MAP_ROWS; r++) {
         for (uint8 c = 0; c < MAP_COLS; c++) {
-            char ch = src_map[r][c];
+            uint8 ch = src_map[r][c];
             if (ch == '@' || ch == '$' || ch == '.' || ch == BOMB_CHAR) {
                 sub_map[r][c] = '-';
             } else {
@@ -713,7 +748,7 @@ void generate_sub_map_from_map(char sub_map[MAP_ROWS][MAP_COLS], char src_map[MA
 // 说明：is_8_way=0 为 4方向, =1 为 8方向
 //       所有 move_astar* 系列函数共用此核心逻辑
 // ==========================================
-static uint8 move_astar_from_mode(char map[MAP_ROWS][MAP_COLS],
+static uint8 move_astar_from_mode(uint8 map[MAP_ROWS][MAP_COLS],
                                   GridPos_t start,
                                   GridPos_t end,
                                   uint8 is_8_way,
@@ -722,7 +757,7 @@ static uint8 move_astar_from_mode(char map[MAP_ROWS][MAP_COLS],
     static GridPos_t raw_path[TOTAL_MAP_NODES];
     memset(move_result, 0, sizeof(CarMoveResult));
 
-    uint16 path_len = astar_search((uint8 (*)[MAP_COLS])map, start, end, raw_path, is_8_way);
+    uint16 path_len = astar_search(map, start, end, raw_path, is_8_way);
     if (path_len == 0) return 0;
 
     for (uint16 i = 0; i < path_len - 1; i++) {
@@ -737,7 +772,7 @@ static uint8 move_astar_from_mode(char map[MAP_ROWS][MAP_COLS],
 // ==========================================
 // move_astar — 4方向适配器 (推箱子/推炸弹体系专用)
 // ==========================================
-uint8 move_astar(char map[MAP_ROWS][MAP_COLS], GridPos_t start, GridPos_t end, CarMoveResult *move_result)
+uint8 move_astar(uint8 map[MAP_ROWS][MAP_COLS], GridPos_t start, GridPos_t end, CarMoveResult *move_result)
 {
     return move_astar_from_mode(map, start, end, 0, move_result);
 }
@@ -745,7 +780,7 @@ uint8 move_astar(char map[MAP_ROWS][MAP_COLS], GridPos_t start, GridPos_t end, C
 // ==========================================
 // move_astar_free — 8方向适配器 (侦察阶段自由移动)
 // ==========================================
-static uint8 move_astar_free(char map[MAP_ROWS][MAP_COLS],
+static uint8 move_astar_free(uint8 map[MAP_ROWS][MAP_COLS],
                              GridPos_t start,
                              GridPos_t end,
                              CarMoveResult *move_result)
@@ -782,7 +817,7 @@ static uint16 estimate_move_time_cost(CarMoveResult *r)
 //       8方向路径短但转弯可能多, 4方向步数多但转弯少
 //       按实际时间代价模型选最优, 避免"8方向一定更好"的误判
 // ==========================================
-static uint8 move_astar_smart(char map[MAP_ROWS][MAP_COLS],
+static uint8 move_astar_smart(uint8 map[MAP_ROWS][MAP_COLS],
                               GridPos_t start,
                               GridPos_t end,
                               CarMoveResult *move_result)
@@ -821,7 +856,7 @@ static uint8 move_astar_smart(char map[MAP_ROWS][MAP_COLS],
 // 函数功能：推箱子 A* 搜索 (min-heap, 状态空间: player+box)
 //           搜索车推箱子到目标点的最优路径
 // ==========================================
-uint8 push_box_astar(char sub_map[MAP_ROWS][MAP_COLS], GridPos_t player, GridPos_t box,
+uint8 push_box_astar(uint8 sub_map[MAP_ROWS][MAP_COLS], GridPos_t player, GridPos_t box,
                       GridPos_t target, CarMoveResult *push_result) {
     memset(shared_push_g_cost, 0xFF, sizeof(shared_push_g_cost));
     int heap_size = 0;
@@ -946,7 +981,7 @@ uint8 push_box_astar(char sub_map[MAP_ROWS][MAP_COLS], GridPos_t player, GridPos
 // 函数功能：炸弹 A* — 推送炸弹到指定墙壁位置
 //           与 push_box_astar 结构相同，但目标为墙壁格
 // ==========================================
-uint8 push_bomb_astar(char map[MAP_ROWS][MAP_COLS], GridPos_t player, GridPos_t bomb,
+uint8 push_bomb_astar(uint8 map[MAP_ROWS][MAP_COLS], GridPos_t player, GridPos_t bomb,
                        GridPos_t target_wall, CarMoveResult *push_result) {
     memset(shared_push_g_cost, 0xFF, sizeof(shared_push_g_cost));
     int heap_size = 0;
@@ -1078,7 +1113,7 @@ uint8 push_bomb_astar(char map[MAP_ROWS][MAP_COLS], GridPos_t player, GridPos_t 
 //           遍历所有未用炸弹 × 所有墙壁格组合
 //           优先选炸后能推箱成功的，否则选距离代价最小的
 // ==========================================
-uint8 find_best_bomb_target(char sub_map[MAP_ROWS][MAP_COLS], char working_map[MAP_ROWS][MAP_COLS],
+uint8 find_best_bomb_target(uint8 sub_map[MAP_ROWS][MAP_COLS], uint8 working_map[MAP_ROWS][MAP_COLS],
                             GridPos_t player, GridPos_t box, GridPos_t target,
                             GridPos_t *bombs, uint8 bomb_cnt, uint8 *bomb_used,
                             uint8 *out_bomb_idx, GridPos_t *out_bomb_dest) {
@@ -1088,8 +1123,8 @@ uint8 find_best_bomb_target(char sub_map[MAP_ROWS][MAP_COLS], char working_map[M
     uint8  has_fallback = 0;
     uint8  fb_bomb_idx;
     GridPos_t fb_dest;
-    char bomb_test_map[MAP_ROWS][MAP_COLS];
-    char explode_test_map[MAP_ROWS][MAP_COLS];
+    uint8 bomb_test_map[MAP_ROWS][MAP_COLS];
+    uint8 explode_test_map[MAP_ROWS][MAP_COLS];
 
     for (uint8 b = 0; b < bomb_cnt; b++) {
         if (bomb_used[b]) continue;
@@ -1179,13 +1214,13 @@ uint8 find_best_bomb_target(char sub_map[MAP_ROWS][MAP_COLS], char working_map[M
 // 函数名称：scout_find_bomb_for_pos
 // 函数功能：侦查阶段 — 寻找炸弹炸墙以到达目标位置
 // ==========================================
-static uint8 scout_find_bomb_for_pos(char working_map[MAP_ROWS][MAP_COLS], GridPos_t player, GridPos_t target_pos,
+static uint8 scout_find_bomb_for_pos(uint8 working_map[MAP_ROWS][MAP_COLS], GridPos_t player, GridPos_t target_pos,
                                       GridPos_t *bombs, uint8 bomb_cnt, uint8 *bomb_used,
                                       uint8 *out_bomb_idx, GridPos_t *out_bomb_dest) {
     uint16 best_cost = 0xFFFF;
     uint8  found = 0;
-    char bomb_test_map[MAP_ROWS][MAP_COLS];
-    char explode_test_map[MAP_ROWS][MAP_COLS];
+    uint8 bomb_test_map[MAP_ROWS][MAP_COLS];
+    uint8 explode_test_map[MAP_ROWS][MAP_COLS];
 
     for (uint8 b = 0; b < bomb_cnt; b++) {
         if (bomb_used[b]) continue;
@@ -1247,7 +1282,7 @@ static uint8 scout_find_bomb_for_pos(char working_map[MAP_ROWS][MAP_COLS], GridP
 //           🔴 不再依赖预设配对表，收集地图上所有箱子和目标点
 //           🔴 UART4 摄像头将在侦察时实时识别数字图案
 // ==========================================
-static uint8 collect_scout_positions(char map[MAP_ROWS][MAP_COLS], GridPos_t *positions, uint8 *is_box_flags, uint8 max_cnt) {
+static uint8 collect_scout_positions(uint8 map[MAP_ROWS][MAP_COLS], GridPos_t *positions, uint8 *is_box_flags, uint8 max_cnt) {
     uint8 cnt = 0;
     // 先收集箱子 $
     for (uint8 r = 0; r < MAP_ROWS; r++) {
@@ -1286,11 +1321,11 @@ static int mdist(GridPos_t a, GridPos_t b) {
 //           目标格若有障碍物（$ * @），临时视为空地
 // 返回参数：A* 步数 (0xFFFF = 不可达)
 // ==========================================
-static uint16 move_astar_dist(char map[MAP_ROWS][MAP_COLS], GridPos_t a, GridPos_t b) {
+static uint16 move_astar_dist(uint8 map[MAP_ROWS][MAP_COLS], GridPos_t a, GridPos_t b) {
     static CarMoveResult dummy;
     memset(&dummy, 0, sizeof(dummy));
 
-    char orig = map[b.row][b.col];
+    uint8 orig = map[b.row][b.col];
     if (orig == '$' || orig == BOMB_CHAR || orig == '@') {
         map[b.row][b.col] = '-';
     }
@@ -1312,7 +1347,7 @@ static uint16 move_astar_dist(char map[MAP_ROWS][MAP_COLS], GridPos_t a, GridPos
 // ==========================================
 static void plan_scout_order(GridPos_t *positions, uint8 *is_box,
                              uint8 cnt, GridPos_t start,
-                             char map[MAP_ROWS][MAP_COLS]) {
+                             uint8 map[MAP_ROWS][MAP_COLS]) {
     if (cnt == 0) return;
 
     // 预计算距离矩阵 (static 避免 MCU 栈溢出)
@@ -1622,14 +1657,14 @@ uint8 build_correct_pairs(ScannedResult *result, BoxTargetPair *pairs, uint8 max
 //           逐对推箱子，必要时用炸弹破墙
 //           不追加返航路径；返航由 car_control 的 RETURN_HOME 阶段统一处理
 // ==========================================
-uint8 box_push_main_with_pairs(char map[MAP_ROWS][MAP_COLS], char working_map[MAP_ROWS][MAP_COLS],
+uint8 box_push_main_with_pairs(uint8 map[MAP_ROWS][MAP_COLS], uint8 working_map[MAP_ROWS][MAP_COLS],
                                 CarMoveResult *final_result, BoxTargetPair *pairs, uint8 pair_cnt,
                                 GridPos_t start_pos) {
     GridPos_t player;
     GridPos_t bombs[8] = {{0}};
     uint8 bomb_used[8] = {0};
-    char sub_map[MAP_ROWS][MAP_COLS] = {{0}};
-    char bomb_sub_map[MAP_ROWS][MAP_COLS] = {{0}};
+    uint8 sub_map[MAP_ROWS][MAP_COLS] = {{0}};
+    uint8 bomb_sub_map[MAP_ROWS][MAP_COLS] = {{0}};
     CarMoveResult tmp_result;
     CarMoveResult bomb_result;
 
@@ -1658,6 +1693,8 @@ uint8 box_push_main_with_pairs(char map[MAP_ROWS][MAP_COLS], char working_map[MA
 
         while (1) {
             memset(&tmp_result, 0, sizeof(CarMoveResult));
+            // 🔴 记录原始箱子位置 (用于物理地图回写同步)
+            GridPos_t orig_box_pos = pairs[i].box_pos;
             if (push_box_astar(sub_map, player, pairs[i].box_pos, pairs[i].target_pos, &tmp_result)) {
                 for (uint8 s = 0; s < tmp_result.seg_count; s++) {
                     if (final_result->seg_count >= 128) break;
@@ -1667,6 +1704,12 @@ uint8 box_push_main_with_pairs(char map[MAP_ROWS][MAP_COLS], char working_map[MA
                     final_result->total_dy += tmp_result.segments[s].dy * tmp_result.segments[s].steps;
                 }
                 update_pos_by_move(&player, &pairs[i].box_pos, &tmp_result);
+
+                // 🔴 物理地图回写同步: 消除"幽灵障碍物"
+                //    push_box_astar 更新了内部 player 和 pairs[i].box_pos,
+                //    但 working_map 中箱子位置未同步 → 后续炸弹/推断读到旧坐标
+                working_map[orig_box_pos.row][orig_box_pos.col] = '-';
+                working_map[pairs[i].box_pos.row][pairs[i].box_pos.col] = '$';
                 break;
             }
 
@@ -1741,16 +1784,16 @@ static uint32 calc_push_time_cost(const CarMoveResult *result)
     return move_steps * 10u + turn_count * 30u;
 }
 
-static uint8 evaluate_pair_order(char base_map[MAP_ROWS][MAP_COLS],
+static uint8 evaluate_pair_order(uint8 base_map[MAP_ROWS][MAP_COLS],
                                  BoxTargetPair *pairs,
                                  uint8 pair_cnt,
                                  uint8 *order,
                                  GridPos_t start_pos,
                                  CarMoveResult *best_result,
-                                 char best_map[MAP_ROWS][MAP_COLS],
+                                 uint8 best_map[MAP_ROWS][MAP_COLS],
                                  uint32 *best_cost)
 {
-    char try_map[MAP_ROWS][MAP_COLS];
+    uint8 try_map[MAP_ROWS][MAP_COLS];
     BoxTargetPair try_pairs[16];
     CarMoveResult try_result;
 
@@ -1773,12 +1816,12 @@ static uint8 evaluate_pair_order(char base_map[MAP_ROWS][MAP_COLS],
     return 1;
 }
 
-static uint8 select_shortest_pair_order(char base_map[MAP_ROWS][MAP_COLS],
+static uint8 select_shortest_pair_order(uint8 base_map[MAP_ROWS][MAP_COLS],
                                         BoxTargetPair *pairs,
                                         uint8 pair_cnt,
                                         GridPos_t start_pos,
                                         CarMoveResult *best_result,
-                                        char best_map[MAP_ROWS][MAP_COLS],
+                                        uint8 best_map[MAP_ROWS][MAP_COLS],
                                         uint32 *best_cost)
 {
     uint8 order[16];
@@ -1818,8 +1861,13 @@ static uint8 select_shortest_pair_order(char base_map[MAP_ROWS][MAP_COLS],
 // 注意: 函数假设 Global_Nav_Path 已有起点路点 (由调用者设置)
 // =======================================================================
 static void plan_flush_segments_hybrid(CarMoveResult *result, int8 start_row, int8 start_col,
-                                        char map[MAP_ROWS][MAP_COLS]) {
+                                        uint8 map[MAP_ROWS][MAP_COLS]) {
     if (result->seg_count == 0) return;
+
+    // 🔴 引入 runtime_map 隔离静态地图，渐进式反映推箱进度
+    //    每次推完箱子后更新障碍物位置，空载段绕开最新物理障碍
+    uint8 runtime_map[MAP_ROWS][MAP_COLS];
+    memcpy(runtime_map, map, sizeof(runtime_map));
 
     int8 row = start_row;
     int8 col = start_col;
@@ -1852,6 +1900,22 @@ static void plan_flush_segments_hybrid(CarMoveResult *result, int8 start_row, in
 
         if (is_push) {
             // ---- 推载段: 正交滤波 (保持精确网格对齐) ----
+            // 🔴 从 group_path 推断箱子移动并实时更新 runtime_map
+            //    推箱方向 = 第二个路径点 - 第一个路径点
+            //    旧箱子位置 = 推箱前的箱子格 (车推着箱子移动的第一步, 即 group_path[1])
+            //    新箱子位置 = 推箱段终点 + 推箱方向 (箱子被推到目标位置)
+            {
+                int8 pdr = group_path[1].row - group_path[0].row;
+                int8 pdc = group_path[1].col - group_path[0].col;
+                int8 bo_r = group_path[1].row;
+                int8 bo_c = group_path[1].col;
+                int8 bn_r = group_path[group_len - 1].row + pdr;
+                int8 bn_c = group_path[group_len - 1].col + pdc;
+                if (bo_r >= 0 && bo_r < MAP_ROWS && bo_c >= 0 && bo_c < MAP_COLS)
+                    runtime_map[bo_r][bo_c] = '-';
+                if (bn_r >= 0 && bn_r < MAP_ROWS && bn_c >= 0 && bn_c < MAP_COLS)
+                    runtime_map[bn_r][bn_c] = '$';
+            }
             // filter_orthogonal 会重置 Global_Nav_Path, 先保存后追加
             Waypoint_Path_t saved = Global_Nav_Path;
             filter_orthogonal(group_path, group_len);
@@ -1879,8 +1943,8 @@ static void plan_flush_segments_hybrid(CarMoveResult *result, int8 start_row, in
             int8 seg_end_row   = group_path[group_len - 1].row;
             int8 seg_end_col   = group_path[group_len - 1].col;
 
-            // 使用 8 方向 A* + 拉绳平滑重新规划空载段
-            if (plan_free_navigation((uint8 (*)[MAP_COLS])map,
+            // 🔴 使用已反映推箱进度的 runtime_map 进行空载避障
+            if (plan_free_navigation(runtime_map,
                                      seg_start_row, seg_start_col,
                                      seg_end_row, seg_end_col)) {
                 // plan_free_navigation 写入 Global_Nav_Path, 跳过第 0 个路点 (与已追加的终点重复)
@@ -1891,8 +1955,8 @@ static void plan_flush_segments_hybrid(CarMoveResult *result, int8 start_row, in
                     }
                 }
             } else {
-                // 🔴 兜底: 8方向A*失败时回退到拉绳平滑 (原4方向路径)
-                filter_string_pulling((uint8 (*)[MAP_COLS])map, group_path, group_len);
+                // 🔴 兜底: 8方向A*失败时回退到保守的正交滤波 (防穿墙)
+                filter_orthogonal(group_path, group_len);
                 if (Global_Nav_Path.count > 1) {
                     for (uint8 k = 1; k < Global_Nav_Path.count && saved.count < MAX_WAYPOINTS; k++) {
                         saved.points[saved.count] = Global_Nav_Path.points[k];
@@ -1932,9 +1996,9 @@ static void plan_record_segments(CarMoveResult *r, int8 *row, int8 *col) {
 // 从 player 直接寻路到 target，路径追加到 plan_raw_path
 // 相比 move_astar→CarMoveResult→plan_record_segments 迂回路线，直达 plan_raw_path
 // 返回: 1=成功 (player 已更新为 target), 0=无路径
-static uint8 move_and_record_path(char map[MAP_ROWS][MAP_COLS], GridPos_t *player, GridPos_t target) {
+static uint8 move_and_record_path(uint8 map[MAP_ROWS][MAP_COLS], GridPos_t *player, GridPos_t target) {
     static GridPos_t mr_raw_path[TOTAL_MAP_NODES];
-    uint16 path_len = astar_search((uint8 (*)[MAP_COLS])map, *player, target, mr_raw_path, 0); // 4方向
+    uint16 path_len = astar_search(map, *player, target, mr_raw_path, 0); // 4方向
     if (path_len == 0) return 0;
 
     // 跳过起点 [0]，从 [1] 开始记录
@@ -1963,7 +2027,7 @@ uint8 plan_scout_path(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *items, uin
     // ==== 1. 复制摄像头地图到内部 map_data ====
     for (uint8 r = 0; r < MAP_ROWS; r++) {
         for (uint8 c = 0; c < MAP_COLS; c++) {
-            map_data[r][c] = (char)cam_map[r][c];
+            map_data[r][c] = cam_map[r][c];
         }
     }
 
@@ -2001,7 +2065,7 @@ uint8 plan_scout_path(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *items, uin
     }
 
     // ==== 5. 构建 working_map ====
-    char working_map[MAP_ROWS][MAP_COLS];
+    uint8 working_map[MAP_ROWS][MAP_COLS];
     memcpy(working_map, map_data, sizeof(working_map));
 
     // ==== 6. 收集侦察目标 (所有 $ 和 .) ====
@@ -2110,7 +2174,7 @@ uint8 plan_scout_path(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *items, uin
                 return 0;
 
             // 构建炸弹推送测试地图
-            char bomb_map[MAP_ROWS][MAP_COLS];
+            uint8 bomb_map[MAP_ROWS][MAP_COLS];
             memcpy(bomb_map, working_map, sizeof(bomb_map));
             bomb_map[bombs[sel_bomb].row][bombs[sel_bomb].col] = '-';
             bomb_map[wall.row][wall.col] = '#';
@@ -2307,7 +2371,7 @@ uint8 push_box_plan_from_scout(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *i
     // 🔴 若全量配对失败 → 降级回退到仅ID匹配的配对 (跳过自动配对的未知项)
     // 🔴 best_result/best_map 声明在块外, 供后续 plan_flush_segments_hybrid 使用
     CarMoveResult best_result;
-    char best_map[MAP_ROWS][MAP_COLS];
+    uint8 best_map[MAP_ROWS][MAP_COLS];
     memset(&best_result, 0, sizeof(best_result));
     memset(best_map, 0, sizeof(best_map));
     {
@@ -2328,7 +2392,7 @@ uint8 push_box_plan_from_scout(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *i
         while (attempt < MAX_RETRY_ATTEMPTS) {
             uint8 ok = 0;
             CarMoveResult candidate_result;
-            char candidate_map[MAP_ROWS][MAP_COLS];
+            uint8 candidate_map[MAP_ROWS][MAP_COLS];
             uint32 candidate_cost = 0xFFFFFFFFu;
 
             memset(&candidate_result, 0, sizeof(candidate_result));
@@ -2340,7 +2404,7 @@ uint8 push_box_plan_from_scout(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *i
                                                 &candidate_result, candidate_map,
                                                 &candidate_cost);
             } else {
-                char try_map[MAP_ROWS][MAP_COLS];
+                uint8 try_map[MAP_ROWS][MAP_COLS];
                 BoxTargetPair try_pairs[16];
 
                 memcpy(try_map, saved_working_map, sizeof(try_map));
@@ -2420,8 +2484,9 @@ uint8 push_box_plan_from_scout(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *i
             push_plan_fail_reason = 6;  // 🔴 推箱子求解失败 (所有排列均失败)
             return 0;
         }
-
-        memcpy(saved_working_map, best_map, sizeof(saved_working_map));
+        // 🔴 不再将尝试快照覆盖回 saved_working_map
+        //    尝试性搜索 (含炸弹炸墙) 的结果可能污染后续路径执行,
+        //    各调用者 (如 fast_push_plan) 已用自己的 sim_map 沙盒隔离
     }
 
     // ==== 5. 输出 → Global_Nav_Path (混合滤波: 空载拉绳+推载正交) ====
@@ -2661,7 +2726,13 @@ uint8 fast_push_plan(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *items, uint
         CarMoveResult final_result;
         memset(&final_result, 0, sizeof(CarMoveResult));
 
-        if (!box_push_main_with_pairs(saved_working_map, saved_working_map,
+        // 🔴 构建模拟沙盒，隔离破坏性寻路操作
+        //    box_push_main_with_pairs 内部 bomb_explode 会不可逆破坏传入矩阵
+        //    使用 sim_map 副本，保护 saved_working_map 不被污染
+        uint8 sim_map[MAP_ROWS][MAP_COLS];
+        memcpy(sim_map, saved_working_map, sizeof(sim_map));
+
+        if (!box_push_main_with_pairs(sim_map, sim_map,
                                        &final_result, pairs, pair_cnt,
                                        saved_origin_pos)) {
             push_plan_fail_reason = 6;  // 🔴 推箱子求解失败
