@@ -24,7 +24,7 @@
 #define ODOM_Y_DRIFT_PER_X    (-0.0148f)  // 里程计补偿：注入物理滑移量，防止位置环将其抵消
 
 // ---- 视觉快照融合参数 ----
-#define VISION_COOLDOWN_MAX  1   // 快照间隔: 两次快照之间间隔路点
+#define VISION_COOLDOWN_MAX  0   // 快照间隔: 0=无间隔, 每个非受限路点均快照
 
 // ---- 🔴 快照触发前置条件: 底盘低速确认 (编码器实际反馈, 非目标速度) ----
 #define SNAPSHOT_WHEEL_PULSE_TH   3.0f   // 每5ms编码器脉冲阈值 (Filtered_Encoder), 可从2~5调
@@ -34,13 +34,13 @@
 // ---- 梯形轨迹规划器物理参数 (示波器测定后固定，X/Y必须解耦) ----
 // 麦轮横移(X)阻力大于纵移(Y)，加速度需降低防滑
 #define TRAPZ_MAX_V_X     0.50f   // X轴最大速度 (m/s)
-#define TRAPZ_MAX_A_X     2.0f    // X轴最大加速度 (m/s²)
-#define TRAPZ_MAX_D_X     2.5f    // X轴最大减速度 (m/s²)
+#define TRAPZ_MAX_A_X     1.8f    // X轴最大加速度 (m/s²)
+#define TRAPZ_MAX_D_X     2.2f    // X轴最大减速度 (m/s²)
 #define TRAPZ_TRACK_KP_X  4.5f    // X轴位置追踪 P 增益 (折中: 2.5偏软/4.5过冲)
 
-#define TRAPZ_MAX_V_Y     0.60f   // Y轴最大速度 (m/s)
-#define TRAPZ_MAX_A_Y     3.0f    // Y轴最大加速度 (m/s²)
-#define TRAPZ_MAX_D_Y     3.5f    // Y轴最大减速度 (m/s²)
+#define TRAPZ_MAX_V_Y     0.65f   // Y轴最大速度 (m/s)
+#define TRAPZ_MAX_A_Y     2.8f    // Y轴最大加速度 (m/s²)
+#define TRAPZ_MAX_D_Y     3.2f    // Y轴最大减速度 (m/s²)
 #define TRAPZ_TRACK_KP_Y  2.5f    // Y轴位置追踪 P 增益
 
 // ---- 四个轮子的目标编码器值 ----
@@ -67,7 +67,7 @@ float Encoder_Pos_Y = 0.0f;
 
 // ---- 初始位姿 (car_pose_init 使用) ----
 float Car_Start_X   = 0.165f;            // 初始 X 坐标 (m)
-float Car_Start_Y   = 1.242f;             // 初始 Y 坐标 (m)
+float Car_Start_Y   = 1.244f;             // 初始 Y 坐标 (m)
 float Car_Start_Yaw = 270.0f;           // 初始偏航角 (度)
 
 // ---- 实时位置 ----
@@ -163,6 +163,7 @@ static uint8 scout_uart4_buf_count = 0;
 uint8 scout_uart4_voted_raw = 0xFF;  // 全局可见 (Page1 显示)
 uint8 scout_no_pattern_mode = 0;     //无图案快速模式标志 (UART4收到21触发→匈牙利推箱)
 GridPos_t g_fast_push_player = {0, 0}; // 21触发时保存的车位 (grid坐标), fast_push_plan 起点
+static uint8 scout_early_exit_flag = 0; // 🔴 1=侦察可提前退出, 跳至推箱规划
 
 // ---- 投票: 找出现次数 > 1 且超过 2/3 多数的值 ----
 static uint8 findDominantUart4Number(uint8 *arr, uint8 length)
@@ -220,6 +221,64 @@ static void scout_uart4_vote_push(uint8 raw)
 }
 
 // ==========================================
+// 🔴🔴🔴 修改 2026-07-14 侦察提前退出 🔴🔴🔴
+// 改动说明: 若已识别的箱子/目标点足以唯一确定所有配对, 则跳过剩余侦察。
+//          条件: (1) 未扫描的箱子≤1且目标点≤1 (保证贪婪配对唯一)
+//                (2) remaining_boxes==excess_targets && remaining_targets==excess_boxes
+//                   (已知ID的过剩项恰好由未知项补齐, 可唯一推导所有ID)
+// 例: 3对箱子目标, 已识别箱(2,1,7) 目标(1,7) → 剩1目标必为ID2 → 跳过
+// 🔴🔴🔴 修改结束 🔴🔴🔴
+// ==========================================
+static uint8 check_scout_early_exit(void) {
+    // 统计总数
+    uint8 total_boxes = 0, total_targets = 0;
+    for (uint8 i = 0; i < scout_item_count; i++) {
+        if (scout_items[i].is_box) total_boxes++;
+        else total_targets++;
+    }
+
+    // 统计已识别项 per-ID
+    uint8 known_boxes[10] = {0};
+    uint8 known_targets[10] = {0};
+    uint8 identified_boxes = 0, identified_targets = 0;
+    for (uint8 i = 0; i < scout_current_idx; i++) {
+        if (scout_items[i].valid && scout_items[i].id <= 9) {
+            if (scout_items[i].is_box) { known_boxes[scout_items[i].id]++; identified_boxes++; }
+            else                      { known_targets[scout_items[i].id]++; identified_targets++; }
+        }
+    }
+
+    // 统计未扫描项 (索引 >= scout_current_idx)
+    uint8 unscanned_boxes = 0, unscanned_targets = 0;
+    for (uint8 i = scout_current_idx; i < scout_item_count; i++) {
+        if (scout_items[i].is_box) unscanned_boxes++;
+        else unscanned_targets++;
+    }
+
+    // 安全条件: 未扫描的箱子和目标点各不超过1个 (保证后续贪婪配对唯一)
+    if (unscanned_boxes > 1 || unscanned_targets > 1) return 0;
+
+    // 计算同ID匹配数和过剩量
+    uint8 matched = 0;
+    uint8 excess_boxes = 0, excess_targets = 0;
+    for (uint8 id = 0; id <= 9; id++) {
+        uint8 m = (known_boxes[id] < known_targets[id]) ? known_boxes[id] : known_targets[id];
+        matched += m;
+        excess_boxes   += known_boxes[id]   - m;
+        excess_targets += known_targets[id] - m;
+    }
+
+    uint8 remaining_boxes   = total_boxes   - identified_boxes;
+    uint8 remaining_targets = total_targets - identified_targets;
+
+    // 唯一推导条件: 剩余未识别项恰好等于对方的同ID过剩量
+    if (remaining_boxes == excess_targets && remaining_targets == excess_boxes) {
+        return 1;
+    }
+    return 0;
+}
+
+// ==========================================
 // 函数名称：scout_scan_poll
 // ==========================================
 static void scout_scan_poll(void) {
@@ -269,6 +328,14 @@ static void scout_scan_poll(void) {
                 scout_items[scout_current_idx].id = id;
                 scout_items[scout_current_idx].valid = 1;
 
+                // 🔴 检查是否可提前退出侦察
+                if (check_scout_early_exit()) {
+                    scout_early_exit_flag = 1;
+                    scout_wait_scan = 0;
+                    scout_scan_timeout = 0;
+                    return;  // 不推进 waypoint, 等 EXEC_SCOUT 检测 flag 后切状态
+                }
+
                 scout_wait_scan = 0;
                 scout_scan_timeout = 0;
                 scout_current_idx++;
@@ -301,6 +368,8 @@ static void scout_scan_poll(void) {
 // ==========================================
 volatile uint8 car_flow_state = 0;
 volatile uint8 car_error_code = 0;
+uint8 car_loop_count = 0;  // 🔴 循环轮次: 0=第一遍(快速推箱), 1=第二遍, 2=第三遍
+volatile uint8 next_round_trigger = 0;  // 🔴 KEY_4 触发下一轮
 
 void xy_speed_to_encoder(float Target_V_X, float Target_V_Y) {
     V_Fl_Move = Target_V_Y + Target_V_X;
@@ -574,6 +643,7 @@ static void vision_vote_start(void)
     vision_vote_start_ms = System_Run_Ms;
 }
 
+// 四邻域特殊元素检测: 上下左右有箱子/目标点/炸弹 → 不快照
 static uint8 car_near_special_element(void)
 {
     uint8 row, col;
@@ -591,6 +661,24 @@ static uint8 car_near_special_element(void)
                 return 1;
             }
         }
+    }
+    return 0;
+}
+
+// 🔴 四邻域有墙检测: 上下左右有墙(#)或地图边界 → 不快照
+static uint8 car_near_wall(void)
+{
+    uint8 row, col;
+    map_meter_to_grid(Active_Pos_X, Active_Pos_Y, &row, &col);
+
+    const int8 dr[4] = {-1, 1, 0, 0};
+    const int8 dc[4] = {0, 0, -1, 1};
+
+    for (uint8 i = 0; i < 4; i++) {
+        int8 nr = (int8)row + dr[i];
+        int8 nc = (int8)col + dc[i];
+        if (nr < 0 || nr >= MAP_ROWS || nc < 0 || nc >= MAP_COLS) return 1;
+        if (grid_map[nr][nc] == '#') return 1;
     }
     return 0;
 }
@@ -964,12 +1052,14 @@ void car_control_main_task(void)
         case CAR_FLOW_PREPARE_START:
         {
             car_error_code = CAR_ERROR_NONE;
+            car_loop_count = 0;  // 🔴 每次重新发车从头计数 (第一遍=快速推箱)
             scout_active = 0;
             scout_wait_scan = 0;
             scout_current_idx = 0;
             scout_item_count = 0;
             scout_scan_timeout = 0;
             scout_uart4_voted_raw = 0xFF;
+            scout_early_exit_flag = 0;
             vision_snapshot_count = 0;
             vision_snapshot_cooldown = 0;
 
@@ -997,7 +1087,13 @@ void car_control_main_task(void)
         case CAR_FLOW_WAIT_MAP:
             if (vision_uart_consume_map_ready())
             {
-                car_flow_state = CAR_FLOW_PLAN_SCOUT;
+                // 🔴 第一遍循环: 跳过侦察, 直接快速推箱子
+                // 第二/三遍: 使用完整侦察流程
+                if (car_loop_count == 0) {
+                    car_flow_state = CAR_FLOW_PLAN_FAST_PUSH;
+                } else {
+                    car_flow_state = CAR_FLOW_PLAN_SCOUT;
+                }
             }
             else if (vision_uart_is_map_failed())
             {
@@ -1026,8 +1122,30 @@ void car_control_main_task(void)
             break;
         }
 
+        // 🔴🔴🔴 修改 2026-07-14 侦察提前退出 🔴🔴🔴
+        // 改动说明: EXEC_SCOUT 中优先检测 scout_early_exit_flag,
+        //          若已识别项足够唯一确定所有配对 → 修正玩家位置 →
+        //          跳过剩余侦察点 → 直接进入推箱规划。
+        // 🔴🔴🔴 修改结束 🔴🔴🔴
         case CAR_FLOW_EXEC_SCOUT:
-            if (scout_current_idx >= scout_item_count
+            if (scout_early_exit_flag) {
+                scout_early_exit_flag = 0;
+                scout_active = 0;
+                scout_wait_scan = 0;
+                // 略过剩余侦察, 标记全部完成
+                scout_current_idx = scout_item_count;
+
+                // 修正 saved_working_map 中玩家位置到当前坐标
+                {
+                    uint8 prow, pcol;
+                    map_meter_to_grid(Active_Pos_X, Active_Pos_Y, &prow, &pcol);
+                    GridPos_t cur = {(int8)prow, (int8)pcol};
+                    scout_update_player_pos(cur);
+                }
+
+                car_flow_state = CAR_FLOW_PLAN_PUSH;
+            }
+            else if (scout_current_idx >= scout_item_count
                 && Nav_Curr_Waypoint >= Global_Nav_Path.count
                 && action_state == 0)
             {
@@ -1055,6 +1173,38 @@ void car_control_main_task(void)
             break;
         }
 
+        // 🔴🔴🔴 修改 2026-07-14 第一遍循环快速推箱 🔴🔴🔴
+        // 改动说明: CAR_FLOW_PLAN_FAST_PUSH — 跳过侦察阶段, 直接从地图扫描
+        //          箱子/目标位置, 调用 fast_push_plan_direct() 做贪心配对+推箱规划。
+        //          用于第一遍循环 (car_loop_count==0)。
+        // 摄像头适配: 无 (不涉及摄像头协议变更)
+        // 🔴🔴🔴 修改结束 🔴🔴🔴
+        case CAR_FLOW_PLAN_FAST_PUSH:
+        {
+            // 获取车当前 grid 坐标
+            uint8 prow, pcol;
+            map_meter_to_grid(Active_Pos_X, Active_Pos_Y, &prow, &pcol);
+            GridPos_t player_pos = {(int8)prow, (int8)pcol};
+
+            if (fast_push_plan_direct(grid_map, scout_items, &scout_item_count, player_pos))
+            {
+                if (Global_Nav_Path.count > 0) {
+                    car_flow_state = CAR_FLOW_EXEC_PUSH;
+                    execute_global_path();
+                } else {
+                    // 无箱子需要推, 直接返航
+                    car_flow_state = CAR_FLOW_RETURN_HOME;
+                }
+            }
+            else
+            {
+                car_flow_state = CAR_FLOW_ERROR;
+                car_error_code = CAR_ERROR_PLAN_FAILED;
+                Run = 0;
+            }
+            break;
+        }
+
         case CAR_FLOW_EXEC_PUSH:
             if (Nav_Curr_Waypoint >= Global_Nav_Path.count
                 && action_state == 0)
@@ -1065,7 +1215,7 @@ void car_control_main_task(void)
 
         case CAR_FLOW_RETURN_HOME:
             waypoint_clear();
-            waypoint_add(Car_Start_X, Car_Start_Y, Car_Start_Yaw);
+            waypoint_add(0.15f, 1.2f, -1.0f);  // 返航目标 ≠ 起始位置, -1 = 不旋转
             execute_global_path();
             car_flow_state = CAR_FLOW_EXEC_RETURN_HOME;
             break;
@@ -1073,8 +1223,68 @@ void car_control_main_task(void)
         case CAR_FLOW_EXEC_RETURN_HOME:
             if (Nav_Curr_Waypoint >= Global_Nav_Path.count && action_state == 0)
             {
-                car_flow_state = CAR_FLOW_FINISHED;
-                Run = 0;
+                // 🔴 返航点到达 → 等待 KEY_4 手动触发下一阶段
+                next_round_trigger = 0;
+                car_flow_state = CAR_FLOW_WAIT_NEXT_ROUND;
+            }
+            break;
+
+        case CAR_FLOW_GOTO_FINAL:
+        {
+            // 选择最接近当前航向的角度: 90° 或 270° (等距时默认270°)
+            float diff_90  = fabsf(angle_diff(90.0f,  IMU_Yaw_360));
+            float diff_270 = fabsf(angle_diff(270.0f, IMU_Yaw_360));
+            float final_yaw = (diff_90 < diff_270) ? 90.0f : 270.0f;
+
+            waypoint_clear();
+            waypoint_add(0.5f, 1.3f, final_yaw);
+            execute_global_path();
+            car_flow_state = CAR_FLOW_EXEC_GOTO_FINAL;
+            break;
+        }
+
+        // 🔴🔴🔴 修改 2026-07-14 循环终止逻辑 🔴🔴🔴
+        // 改动说明: EXEC_GOTO_FINAL 到达后 car_loop_count++，
+        //           满3遍(Round 0/1/2)后进入 FINISHED 停止任务。
+        //           第0遍完成 → 第1遍(侦察模式), 第1遍完成 → 第2遍(侦察模式),
+        //           第2遍完成 → FINISHED。
+        // 🔴🔴🔴 修改结束 🔴🔴🔴
+        case CAR_FLOW_EXEC_GOTO_FINAL:
+            if (Nav_Curr_Waypoint >= Global_Nav_Path.count && action_state == 0)
+            {
+                car_loop_count++;
+                if (car_loop_count >= 3) {
+                    // 🔴 三遍循环完成, 结束任务
+                    car_flow_state = CAR_FLOW_FINISHED;
+                    Run = 0;
+                    beep_count = 3;  // 三声蜂鸣提示任务完成
+                } else {
+                    // 循环: 重置侦察/快照状态, 请求新地图
+                    scout_active = 0;
+                    scout_wait_scan = 0;
+                    scout_current_idx = 0;
+                    scout_item_count = 0;
+                    scout_scan_timeout = 0;
+                    scout_uart4_voted_raw = 0xFF;
+                    scout_early_exit_flag = 0;
+                    vision_snapshot_count = 0;
+                    vision_snapshot_cooldown = 0;
+                    vision_state_reset();
+
+                    vision_uart_request_map();
+                    car_flow_state = CAR_FLOW_WAIT_MAP;
+                }
+            }
+            break;
+
+        // 🔴🔴🔴 修改 2026-07-14 返航点手动起跑 🔴🔴🔴
+        // 改动说明: CAR_FLOW_WAIT_NEXT_ROUND — 返航到达后停在 (0.15,1.2),
+        //          等待 KEY_4 手动触发 → GOTO_FINAL → 下一轮。
+        // 🔴🔴🔴 修改结束 🔴🔴🔴
+        case CAR_FLOW_WAIT_NEXT_ROUND:
+            if (next_round_trigger) {
+                next_round_trigger = 0;
+                car_flow_state = CAR_FLOW_GOTO_FINAL;
             }
             break;
 
@@ -1134,22 +1344,30 @@ void move_state_machine(void)
                         scout_scan_timeout = 0;
                         scout_wait_scan = 1;
                     } else {
-                        if (car_near_special_element()) {
+                        // 🔴 返航到达: 最高优先级, 不受 special_element 限制, 强制快照
+                        if (Vision_Trim_Enable
+                            && Vision_Last_Update_Time > 0
+                            && car_flow_state == CAR_FLOW_EXEC_RETURN_HOME) {
+                            if (car_is_really_slow_for_snapshot()) {
+                                vision_vote_start();
+                                action_state = 5;
+                            }
+                        } else if (car_near_special_element()) {
+                            // 受限: 八邻域有特殊元素, 不快照
                             Nav_Curr_Waypoint++;
                             action_state = 1;
-                        } else if (vision_snapshot_cooldown > 0) {
-                            vision_snapshot_cooldown--;
+                        } else if (car_near_wall()) {
+                            // 受限: 四邻域有墙, 不快照
                             Nav_Curr_Waypoint++;
                             action_state = 1;
                         } else if (Vision_Trim_Enable
                                    && Vision_Last_Update_Time > 0
                                    && waypoint_has_direction_change(Nav_Curr_Waypoint)) {
-                            // 🔴 方向切换点: 等待底盘物理停稳后立即快照
+                            // 🔴 方向切换点: 等待停稳后快照
                             if (car_is_really_slow_for_snapshot()) {
                                 vision_vote_start();
                                 action_state = 5;
                             }
-                            // else: 不推进 action_state, 继续等 (stay in case 2)
                         } else {
                             Nav_Curr_Waypoint++;
                             action_state = 1;
@@ -1173,7 +1391,6 @@ void move_state_machine(void)
             break;
 
         case 4:
-            // 🔴 旋转完成后等待底盘物理停稳 → 原地快照 (不再延后到下一段)
             if (rotate_finish_flag && car_is_really_slow_for_snapshot())
             {
                 if (scout_active) {
@@ -1181,10 +1398,8 @@ void move_state_machine(void)
                     uart4_received_number = 0xFF;
                     scout_scan_timeout = 0;
                     scout_wait_scan = 1;
-                } else if (Vision_Trim_Enable && Vision_Last_Update_Time > 0) {
-                    vision_vote_start();
-                    action_state = 5;
                 } else {
+                    // 旋转完成, 直接推进 (不快照)
                     Nav_Curr_Waypoint++;
                     action_state = 1;
                 }

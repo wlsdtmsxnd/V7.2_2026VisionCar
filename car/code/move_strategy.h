@@ -110,9 +110,12 @@ uint8 plan_navigation_on_global_map(int8 start_row,
 #define DIR_CNT   4
 
 // ---- 配对结构体 ----
+// 🔴 修改 2026-07-14: 新增 id 字段, 供 generate_sub_map_from_map
+//    标记同ID存活目标为 ^ (泥潭), 防止推箱路径踩非当前配对目标导致误消除
 typedef struct {
     GridPos_t box_pos;
     GridPos_t target_pos;
+    uint8 id;  // 🔴 配对ID (0~9), 0xFF=无ID(fast_push模式)
 } BoxTargetPair;
 
 // ---- 侦察项 (实时识别用) ----
@@ -190,6 +193,7 @@ uint8 find_best_bomb_target(uint8 sub_map[MAP_ROWS][MAP_COLS], uint8 working_map
 // ---- 地图操作 ----
 uint8 is_outer_wall(uint8 row, uint8 col);
 void  bomb_explode(uint8 map[MAP_ROWS][MAP_COLS], uint8 row, uint8 col);
+void  map_sync_from_saved_working(void);  // 将内部 saved_working_map 同步到 grid_map (测试模式 IPS200 显示炸弹效果)
 
 // ---- 侦察识别 ----
 uint8 scout_accept_number(uint8 raw, uint8 is_box, uint8 *out_id);
@@ -236,6 +240,12 @@ uint8 push_box_plan_from_scout(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *i
 // player_pos: 21 触发时车实际所在的 grid 坐标 (替代 saved_working_map 中可能错位的 @)
 // 返回: 1=成功, 0=失败 (push_plan_fail_reason 编码失败原因)
 uint8 fast_push_plan(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *items, uint8 item_cnt, GridPos_t player_pos);
+
+// 🔴 侦察提前退出: 更新 saved_working_map 中玩家位置到当前坐标
+void scout_update_player_pos(GridPos_t pos);
+
+// 🔴 第一遍循环: 跳过侦察, 自行完成 map 初始化 + 扫描 + 贪心配对推箱
+uint8 fast_push_plan_direct(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *items, uint8 *item_cnt, GridPos_t player_pos);
 
 // ---- 兼容旧接口: 对摄像头地图进行推箱子路径规划 (内部保留, 不推荐新代码使用) ----
 // 输入: cam_map = 12×16 grid_map

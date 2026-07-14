@@ -284,6 +284,7 @@ void filter_orthogonal(GridPos_t *raw_path, uint16 path_length) {
 // 函数功能：检查两点之间是否有视线 (无障碍物)
 //           用于拉绳平滑 — 如果可以直接走直线就跳过中间点
 // ==========================================
+// ==========================================
 static uint8 check_line_of_sight(uint8 map[MAP_ROWS][MAP_COLS], float r1, float c1, float r2, float c2) {
     float delta_r = r2 - r1;
     float delta_c = c2 - c1;
@@ -338,51 +339,55 @@ void filter_string_pulling(uint8 map[MAP_ROWS][MAP_COLS], GridPos_t *raw_path, u
     int curr_idx = 0;
     while (curr_idx < path_length - 1) {
         int look_ahead = path_length - 1;
+        int best = curr_idx + 1; // 兜底: 至少前进一格
 
-        // 从最远点向前搜索，找第一个可见点
-        while (look_ahead > curr_idx + 1) {
-            if (check_line_of_sight(map,
+        // 从最远点向前搜索，找第一个可见且无对角穿墙的最优拉绳点
+        for (int la = path_length - 1; la > curr_idx + 1; la--) {
+            // 1. 视线检测
+            if (!check_line_of_sight(map,
                     (float)raw_path[curr_idx].row, (float)raw_path[curr_idx].col,
-                    (float)raw_path[look_ahead].row, (float)raw_path[look_ahead].col)) {
+                    (float)raw_path[la].row, (float)raw_path[la].col)) {
+                continue;
+            }
 
-                // 🔴 2. 直接检查拉绳跳跃本身的 DDA 运动学约束
-                //       与 A* 8方向防穿墙条件实现等价闭环
-                {
-                    int r0 = raw_path[curr_idx].row;
-                    int c0 = raw_path[curr_idx].col;
-                    int r1 = raw_path[look_ahead].row;
-                    int c1 = raw_path[look_ahead].col;
-                    int dr = r1 - r0;
-                    int dc = c1 - c0;
-                    uint8 safe = 1;
+            // 2. 🔴 直接检查拉绳跳跃本身:
+            //       用 DDA 栅格遍历从 curr 到 la 直线穿过的每个格子
+            //       短对角线(1格)额外检查两个正交角格
+            //       (与 A* 8方向对角防护逻辑等价)
+            {
+                int r0 = raw_path[curr_idx].row;
+                int c0 = raw_path[curr_idx].col;
+                int r1 = raw_path[la].row;
+                int c1 = raw_path[la].col;
+                int dr = r1 - r0;
+                int dc = c1 - c0;
+                uint8 safe = 1;
 
-                    // 短对角线: 额外检查两个正交角格 (底盘防碰撞核心)
-                    // 防止车体从两个对角墙壁缝隙强行切入 (切角穿模)
-                    if ((dr == 1 || dr == -1) && (dc == 1 || dc == -1)) {
-                        if (!is_walkable(map, r0 + dr, c0))      safe = 0;
-                        if (!is_walkable(map, r0,      c0 + dc)) safe = 0;
-                    }
-
-                    // 通用 DDA 栅格遍历: 检查长直线的中间跨域网格
-                    if (safe && (abs(dr) > 1 || abs(dc) > 1)) {
-                        int steps = (abs(dr) > abs(dc)) ? abs(dr) : abs(dc);
-                        for (int s = 1; s < steps && safe; s++) {
-                            int gr = r0 + (int)((float)dr * (float)s / (float)steps + 0.5f);
-                            int gc = c0 + (int)((float)dc * (float)s / (float)steps + 0.5f);
-                            if (gr < 0 || gr >= MAP_ROWS || gc < 0 || gc >= MAP_COLS) { safe = 0; break; }
-                            if (map[gr][gc] == '#' || map[gr][gc] == '$') { safe = 0; break; }
-                        }
-                    }
-                    if (!safe) {
-                        look_ahead--;  // 穿障碍物 → 放弃这个远点, 继续向前搜索
-                        continue;
-                    }
+                // 短对角线: 额外检查两个正交角格 (DDA 步数=1 时不会采样到它们)
+                if ((dr == 1 || dr == -1) && (dc == 1 || dc == -1)) {
+                    if (!is_walkable(map, r0 + dr, c0))      safe = 0;  // (r+dr, c)
+                    if (!is_walkable(map, r0,      c0 + dc)) safe = 0;  // (r, c+dc)
                 }
 
-                break; // 找到可见且 DDA 安全的最远点
+                // 通用 DDA 栅格遍历: 对较长跳跃检查直线穿过的每个中间格子
+                if (safe && (abs(dr) > 1 || abs(dc) > 1)) {
+                    int steps = (abs(dr) > abs(dc)) ? abs(dr) : abs(dc);
+                    for (int s = 1; s < steps && safe; s++) {
+                        int gr = r0 + (int)((float)dr * (float)s / (float)steps + 0.5f);
+                        int gc = c0 + (int)((float)dc * (float)s / (float)steps + 0.5f);
+                        if (gr < 0 || gr >= MAP_ROWS || gc < 0 || gc >= MAP_COLS) { safe = 0; break; }
+                        if (map[gr][gc] == '#' || map[gr][gc] == '$') { safe = 0; break; }
+                    }
+                }
+                if (!safe) continue; // 穿障碍物 → 放弃这个 la
             }
-            look_ahead--;
+
+            // 通过双重检查 → 记录为最佳拉绳点
+            best = la;
+            break;
         }
+
+        look_ahead = best;
 
         if (Global_Nav_Path.count < MAX_WAYPOINTS) {
             map_grid_to_meter(raw_path[look_ahead].row, raw_path[look_ahead].col, &x, &y);
@@ -437,7 +442,7 @@ uint8 plan_free_navigation(uint8 map[MAP_ROWS][MAP_COLS], int8 start_row, int8 s
     GridPos_t end = {end_row, end_col};
     uint16 path_len = astar_search(map, start, end, raw_path, 1); // 8方向
     if (path_len == 0) return 0;
-    filter_string_pulling(map, raw_path, path_len); // 拉绳平滑
+    filter_orthogonal(raw_path, path_len); // 正交滤波 (保留8方向A*的对角线防护)
     return 1;
 }
 
@@ -607,6 +612,15 @@ void bomb_explode(uint8 map[MAP_ROWS][MAP_COLS], uint8 row, uint8 col) {
 }
 
 // ==========================================
+// 函数名称：map_sync_from_saved_working
+// 函数功能：将内部 saved_working_map 同步到 grid_map
+//           用于测试模式: IPS200 显示炸弹爆炸后地图变化
+// ==========================================
+void map_sync_from_saved_working(void) {
+    memcpy(grid_map, saved_working_map, sizeof(grid_map));
+}
+
+// ==========================================
 // 函数名称：update_pos_by_move
 // 函数功能：根据移动结果更新玩家和箱子的位置
 // ==========================================
@@ -720,7 +734,7 @@ void generate_sub_map_from_map(uint8 sub_map[MAP_ROWS][MAP_COLS], uint8 src_map[
                                 BoxTargetPair *curr_pair, BoxTargetPair *all_pairs, uint8 pair_cnt, uint8 curr_idx) {
     for (uint8 r = 0; r < MAP_ROWS; r++) {
         for (uint8 c = 0; c < MAP_COLS; c++) {
-            uint8 ch = src_map[r][c];
+            char ch = src_map[r][c];
             if (ch == '@' || ch == '$' || ch == '.' || ch == BOMB_CHAR) {
                 sub_map[r][c] = '-';
             } else {
@@ -740,6 +754,21 @@ void generate_sub_map_from_map(uint8 sub_map[MAP_ROWS][MAP_COLS], uint8 src_map[
         } else if (i > curr_idx) {
             sub_map[b.row][b.col] = '#';   /* 未处理的箱子视为墙壁 */
         }
+    }
+
+    // 🔴🔴🔴 新增 2026-07-14: 标记同ID存活目标为 ^ (泥潭) 🔴🔴🔴
+    // 改动说明: 遍历所有配对, 找出"与当前对不同, 但ID相同, 且目标点仍存活(.在src_map中)"
+    //           的目标格, 标记为 '^'。推箱子A*踩到^时惩罚+1000,
+    //           引导A*绕开同ID其他目标, 防止箱子经过导致摄像头误消除。
+    //           已消除的目标(不再是'.')不会被标记, 可安心通行。
+    for (uint8 k = 0; k < pair_cnt; k++) {
+        if (k == curr_idx) continue;                        // 跳过当前自己
+        if (all_pairs[k].id != curr_pair->id) continue;     // 只关心同ID
+        if (all_pairs[k].id == 0xFF) continue;              // 未知ID不标记(无图案模式)
+        GridPos_t t = all_pairs[k].target_pos;
+        if (!is_pos_valid(t)) continue;
+        if (src_map[t.row][t.col] != '.') continue;         // 已被消除 → 安全通行
+        sub_map[t.row][t.col] = '^';                        // 存活同ID目标 → 泥潭!
     }
 }
 
@@ -945,7 +974,10 @@ uint8 push_box_astar(uint8 sub_map[MAP_ROWS][MAP_COLS], GridPos_t player, GridPo
                 GridPos_t next_box = {curr.box.row + dir_offset[d].row, curr.box.col + dir_offset[d].col};
                 if (!is_pos_valid(next_box)) continue;
                 if (sub_map[next_box.row][next_box.col] == '#' || sub_map[next_box.row][next_box.col] == '$') continue;
-                uint16 new_g = curr.g + 1;
+                // 🔴 泥潭惩罚: 箱子踩到同ID存活目标(^) → g代价+1000
+                //    A* 会主动绕开, 避免推箱经过非当前配对目标导致摄像头误消除
+                uint16 step_cost = (sub_map[next_box.row][next_box.col] == '^') ? 1000 : 1;
+                uint16 new_g = curr.g + step_cost;
                 if (new_g < G_COST(next_p.row, next_p.col, next_box.row, next_box.col)) {
                     G_COST(next_p.row, next_p.col, next_box.row, next_box.col) = new_g;
                     if (state_cnt >= MAX_SHARED_PUSH_STATES) continue;
@@ -1325,7 +1357,7 @@ static uint16 move_astar_dist(uint8 map[MAP_ROWS][MAP_COLS], GridPos_t a, GridPo
     static CarMoveResult dummy;
     memset(&dummy, 0, sizeof(dummy));
 
-    uint8 orig = map[b.row][b.col];
+    char orig = map[b.row][b.col];
     if (orig == '$' || orig == BOMB_CHAR || orig == '@') {
         map[b.row][b.col] = '-';
     }
@@ -1603,6 +1635,7 @@ uint8 build_correct_pairs(ScannedResult *result, BoxTargetPair *pairs, uint8 max
                 if (pair_cnt >= max_pairs) return pair_cnt;
                 pairs[pair_cnt].box_pos    = result->boxes[id][bi];
                 pairs[pair_cnt].target_pos = result->targets[id][assign[bi]];
+                pairs[pair_cnt].id         = id;  // 🔴 记录配对ID
                 target_used[assign[bi]] = 1;
                 pair_cnt++;
             } else if (rem_box_count < 16) {
@@ -1638,6 +1671,7 @@ uint8 build_correct_pairs(ScannedResult *result, BoxTargetPair *pairs, uint8 max
 
         pairs[pair_cnt].box_pos    = rem_boxes[best_bi];
         pairs[pair_cnt].target_pos = rem_targets[best_ti];
+        pairs[pair_cnt].id         = 0xFF;  // 🔴 剩余项无ID, 标记为未知
         pair_cnt++;
 
         // 移除已配对项 (swap+pop)
@@ -1693,7 +1727,7 @@ uint8 box_push_main_with_pairs(uint8 map[MAP_ROWS][MAP_COLS], uint8 working_map[
 
         while (1) {
             memset(&tmp_result, 0, sizeof(CarMoveResult));
-            // 🔴 记录原始箱子位置 (用于物理地图回写同步)
+            // 🔴 记录原始箱子位置, push_box_astar 成功后同步到 working_map
             GridPos_t orig_box_pos = pairs[i].box_pos;
             if (push_box_astar(sub_map, player, pairs[i].box_pos, pairs[i].target_pos, &tmp_result)) {
                 for (uint8 s = 0; s < tmp_result.seg_count; s++) {
@@ -1704,12 +1738,12 @@ uint8 box_push_main_with_pairs(uint8 map[MAP_ROWS][MAP_COLS], uint8 working_map[
                     final_result->total_dy += tmp_result.segments[s].dy * tmp_result.segments[s].steps;
                 }
                 update_pos_by_move(&player, &pairs[i].box_pos, &tmp_result);
-
-                // 🔴 物理地图回写同步: 消除"幽灵障碍物"
-                //    push_box_astar 更新了内部 player 和 pairs[i].box_pos,
-                //    但 working_map 中箱子位置未同步 → 后续炸弹/推断读到旧坐标
+                // 🔴 修改 2026-07-14: 箱子推到目标后消除
+                //    旧箱位 → 空地, 目标位 → 空地 (箱子已被消耗, 不再写$)
+                //    后续 generate_sub_map_from_map 检查 src_map 时目标不再是 '.',
+                //    不会被标记为 ^, 同ID其他箱子可以安全经过.
                 working_map[orig_box_pos.row][orig_box_pos.col] = '-';
-                working_map[pairs[i].box_pos.row][pairs[i].box_pos.col] = '$';
+                working_map[pairs[i].box_pos.row][pairs[i].box_pos.col] = '-';
                 break;
             }
 
@@ -1848,26 +1882,21 @@ static uint8 select_shortest_pair_order(uint8 base_map[MAP_ROWS][MAP_COLS],
 // =======================================================================
 
 // =======================================================================
-// 🔴🔴🔴 plan_flush_segments_hybrid — 混合滤波: 空载8方向重搜索+推载正交 🔴🔴🔴
-// 改动说明: 将 push_box_astar 的带 is_push 标记的路径段转换为米制路点。
-//           空载段 (is_push=0): 用 plan_free_navigation (8方向A*+拉绳平滑)
-//                              从源头生成对角线路径, 解决4方向A*直角折线问题。
-//                              失败时兜底回退到原拉绳平滑。
-//           推载段 (is_push=1): 用正交滤波 → 保持推箱子所需的网格轴线对齐
-// 输入: result    = push_box_astar 返回的路径段 (带 is_push 标记)
-//       start_row/col = 起点网格坐标
-//       map       = 工作地图 (用于8方向A*障碍检测)
-// 输出: Global_Nav_Path (追加米制路点)
-// 注意: 函数假设 Global_Nav_Path 已有起点路点 (由调用者设置)
+// 🔴🔴🔴 plan_flush_segments_hybrid — 统一正交滤波 🔴🔴🔴
+// 改动说明 2026-07-14: 废除空载段 8方向 A* 重搜索。
+//           push_box_astar 在 sub_map 上产出的 group_path 已经是正确路径,
+//           8方向重搜索换用 runtime_map 会引入地图时序不一致:
+//           - runtime_map 来自 saved_working_map (侦察阶段快照)
+//           - 已推箱子/已炸墙壁在 runtime_map 中未同步
+//           → 空载段时而当成障碍绕路, 时而兜底回退直穿 (薛定谔的障碍)
+//           现在统一使用 filter_orthogonal 处理所有路径段:
+//           只做方向合并压缩, 不重新搜索, 彻底消除地图分裂问题。
+//           代价: 开阔地带没有对角线捷径 — 推箱场景通道窄, 收益可忽略。
 // =======================================================================
 static void plan_flush_segments_hybrid(CarMoveResult *result, int8 start_row, int8 start_col,
                                         uint8 map[MAP_ROWS][MAP_COLS]) {
+    (void)map;  // 不再需要重寻路, 消除未使用警告
     if (result->seg_count == 0) return;
-
-    // 🔴 引入 runtime_map 隔离静态地图，渐进式反映推箱进度
-    //    每次推完箱子后更新障碍物位置，空载段绕开最新物理障碍
-    uint8 runtime_map[MAP_ROWS][MAP_COLS];
-    memcpy(runtime_map, map, sizeof(runtime_map));
 
     int8 row = start_row;
     int8 col = start_col;
@@ -1876,7 +1905,7 @@ static void plan_flush_segments_hybrid(CarMoveResult *result, int8 start_row, in
     while (si < result->seg_count) {
         uint8 is_push = result->segments[si].is_push;
 
-        // ---- 收集同类型连续段为 GridPos_t 数组 ----
+        // ---- 收集同 is_push 状态的连续 GridPos_t 数组 ----
         static GridPos_t group_path[TOTAL_MAP_NODES + 512];
         uint16 group_len = 0;
         group_path[group_len].row = row;
@@ -1898,74 +1927,18 @@ static void plan_flush_segments_hybrid(CarMoveResult *result, int8 start_row, in
 
         if (group_len <= 1) continue;
 
-        if (is_push) {
-            // ---- 推载段: 正交滤波 (保持精确网格对齐) ----
-            // 🔴 从 group_path 推断箱子移动并实时更新 runtime_map
-            //    推箱方向 = 第二个路径点 - 第一个路径点
-            //    旧箱子位置 = 推箱前的箱子格 (车推着箱子移动的第一步, 即 group_path[1])
-            //    新箱子位置 = 推箱段终点 + 推箱方向 (箱子被推到目标位置)
-            {
-                int8 pdr = group_path[1].row - group_path[0].row;
-                int8 pdc = group_path[1].col - group_path[0].col;
-                int8 bo_r = group_path[1].row;
-                int8 bo_c = group_path[1].col;
-                int8 bn_r = group_path[group_len - 1].row + pdr;
-                int8 bn_c = group_path[group_len - 1].col + pdc;
-                if (bo_r >= 0 && bo_r < MAP_ROWS && bo_c >= 0 && bo_c < MAP_COLS)
-                    runtime_map[bo_r][bo_c] = '-';
-                if (bn_r >= 0 && bn_r < MAP_ROWS && bn_c >= 0 && bn_c < MAP_COLS)
-                    runtime_map[bn_r][bn_c] = '$';
+        // ---- 统一使用正交滤波: 方向合并压缩, 不重新搜索 ----
+        // filter_orthogonal 会重置 Global_Nav_Path, 先保存后追加
+        Waypoint_Path_t saved = Global_Nav_Path;
+        filter_orthogonal(group_path, group_len);
+        // filter_orthogonal 第 0 个路点是 group 起点, 与 saved 终点重复 → 跳过
+        if (Global_Nav_Path.count > 1) {
+            for (uint8 k = 1; k < Global_Nav_Path.count && saved.count < MAX_WAYPOINTS; k++) {
+                saved.points[saved.count] = Global_Nav_Path.points[k];
+                saved.count++;
             }
-            // filter_orthogonal 会重置 Global_Nav_Path, 先保存后追加
-            Waypoint_Path_t saved = Global_Nav_Path;
-            filter_orthogonal(group_path, group_len);
-            // filter_orthogonal 的第 0 个路点是 group 起点, 与已追加的终点重复
-            // → 跳过第 0 个, 把剩余路点合并回 saved
-            if (Global_Nav_Path.count > 1) {
-                for (uint8 k = 1; k < Global_Nav_Path.count && saved.count < MAX_WAYPOINTS; k++) {
-                    saved.points[saved.count] = Global_Nav_Path.points[k];
-                    saved.count++;
-                }
-            }
-            Global_Nav_Path = saved;
-        } else {
-            // ---- 🔴🔴🔴 空载段: 8方向A*重搜索 + 拉绳平滑 (最优对角线路径) 🔴🔴🔴 ----
-            // 改动说明: 原先仅对 push_box_astar 产出的4方向路径做拉绳平滑,
-            //          但4方向A*本身无法生成对角线连通, 拉绳受限于保守的视线检测,
-            //          导致开阔区域仍走出直角折线。
-            //          现在用 plan_free_navigation 重新以8方向搜索空载段起终点,
-            //          从源头生成对角线路径, 再经拉绳平滑进一步减少路点。
-            // 摄像头适配: 无 (纯主板路径优化)
-            Waypoint_Path_t saved = Global_Nav_Path;
-
-            int8 seg_start_row = group_path[0].row;
-            int8 seg_start_col = group_path[0].col;
-            int8 seg_end_row   = group_path[group_len - 1].row;
-            int8 seg_end_col   = group_path[group_len - 1].col;
-
-            // 🔴 使用已反映推箱进度的 runtime_map 进行空载避障
-            if (plan_free_navigation(runtime_map,
-                                     seg_start_row, seg_start_col,
-                                     seg_end_row, seg_end_col)) {
-                // plan_free_navigation 写入 Global_Nav_Path, 跳过第 0 个路点 (与已追加的终点重复)
-                if (Global_Nav_Path.count > 1) {
-                    for (uint8 k = 1; k < Global_Nav_Path.count && saved.count < MAX_WAYPOINTS; k++) {
-                        saved.points[saved.count] = Global_Nav_Path.points[k];
-                        saved.count++;
-                    }
-                }
-            } else {
-                // 🔴 兜底: 8方向A*失败时回退到保守的正交滤波 (防穿墙)
-                filter_orthogonal(group_path, group_len);
-                if (Global_Nav_Path.count > 1) {
-                    for (uint8 k = 1; k < Global_Nav_Path.count && saved.count < MAX_WAYPOINTS; k++) {
-                        saved.points[saved.count] = Global_Nav_Path.points[k];
-                        saved.count++;
-                    }
-                }
-            }
-            Global_Nav_Path = saved;
         }
+        Global_Nav_Path = saved;
     }
 }
 
@@ -2027,7 +2000,7 @@ uint8 plan_scout_path(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *items, uin
     // ==== 1. 复制摄像头地图到内部 map_data ====
     for (uint8 r = 0; r < MAP_ROWS; r++) {
         for (uint8 c = 0; c < MAP_COLS; c++) {
-            map_data[r][c] = cam_map[r][c];
+            map_data[r][c] = (char)cam_map[r][c];
         }
     }
 
@@ -2369,11 +2342,8 @@ uint8 push_box_plan_from_scout(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *i
 
     // ==== 4. 执行推箱子: 3 箱以内枚举顺序, 选择能全部推完且时间代价最短的方案 ====
     // 🔴 若全量配对失败 → 降级回退到仅ID匹配的配对 (跳过自动配对的未知项)
-    // 🔴 best_result/best_map 声明在块外, 供后续 plan_flush_segments_hybrid 使用
     CarMoveResult best_result;
-    uint8 best_map[MAP_ROWS][MAP_COLS];
-    memset(&best_result, 0, sizeof(best_result));
-    memset(best_map, 0, sizeof(best_map));
+    uint8  best_map[MAP_ROWS][MAP_COLS];
     {
         uint32 best_cost = 0xFFFFFFFFu;
         uint8 found_best = 0;
@@ -2484,9 +2454,9 @@ uint8 push_box_plan_from_scout(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *i
             push_plan_fail_reason = 6;  // 🔴 推箱子求解失败 (所有排列均失败)
             return 0;
         }
-        // 🔴 不再将尝试快照覆盖回 saved_working_map
-        //    尝试性搜索 (含炸弹炸墙) 的结果可能污染后续路径执行,
-        //    各调用者 (如 fast_push_plan) 已用自己的 sim_map 沙盒隔离
+
+        // 🔴 best_map 是 select_shortest_pair_order 内部多次模拟(含炸弹炸墙)后的临时快照，
+        //    不能覆盖 saved_working_map(代表真实环境)。saved_working_map 保持 plan_scout_path 写入的状态。
     }
 
     // ==== 5. 输出 → Global_Nav_Path (混合滤波: 空载拉绳+推载正交) ====
@@ -2685,6 +2655,7 @@ uint8 fast_push_plan(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *items, uint
             target_used[best_j] = 1;
             pairs[pair_cnt].box_pos    = boxes[i];
             pairs[pair_cnt].target_pos = targets[best_j];
+            pairs[pair_cnt].id         = 0xFF;  // 🔴 无图案, 统一定为未知ID
             pair_cnt++;
         }
     }
@@ -2722,13 +2693,12 @@ uint8 fast_push_plan(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *items, uint
     }
 
     // ==== 5. 记录路径 + 执行推箱子 ====
+    // 🔴 用 sim_map 副本隔离 box_push_main_with_pairs 的模拟副作用(bomb_explode 炸墙),
+    //    保护 saved_working_map(真实环境)不被污染。
     {
         CarMoveResult final_result;
         memset(&final_result, 0, sizeof(CarMoveResult));
 
-        // 🔴 构建模拟沙盒，隔离破坏性寻路操作
-        //    box_push_main_with_pairs 内部 bomb_explode 会不可逆破坏传入矩阵
-        //    使用 sim_map 副本，保护 saved_working_map 不被污染
         uint8 sim_map[MAP_ROWS][MAP_COLS];
         memcpy(sim_map, saved_working_map, sizeof(sim_map));
 
@@ -2754,6 +2724,67 @@ uint8 fast_push_plan(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *items, uint
     // ==== 6. 输出 → Global_Nav_Path ====
     if (Global_Nav_Path.count == 0) { push_plan_fail_reason = 7; return 0; }
     return 1;
+}
+
+// =======================================================================
+// scout_update_player_pos — 修正 saved_working_map 中玩家位置
+// =======================================================================
+void scout_update_player_pos(GridPos_t pos) {
+    for (uint8 r = 0; r < MAP_ROWS; r++)
+        for (uint8 c = 0; c < MAP_COLS; c++)
+            if (saved_working_map[r][c] == '@')
+                saved_working_map[r][c] = '-';
+    saved_working_map[pos.row][pos.col] = '@';
+    saved_origin_pos = pos;
+}
+
+// =======================================================================
+// fast_push_plan_direct — 第一遍循环: 跳过侦察, 自行初始化 + 扫描 + 推箱
+// =======================================================================
+uint8 fast_push_plan_direct(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *items, uint8 *item_cnt, GridPos_t player_pos) {
+    // 1. 复制摄像头地图到内部 map_data
+    for (uint8 r = 0; r < MAP_ROWS; r++)
+        for (uint8 c = 0; c < MAP_COLS; c++)
+            map_data[r][c] = (char)cam_map[r][c];
+
+    // 2. 构建 working_map
+    uint8 working_map[MAP_ROWS][MAP_COLS];
+    memcpy(working_map, map_data, sizeof(working_map));
+    for (uint8 r = 0; r < MAP_ROWS; r++)
+        for (uint8 c = 0; c < MAP_COLS; c++)
+            if (working_map[r][c] == '@') working_map[r][c] = '-';
+    working_map[player_pos.row][player_pos.col] = '@';
+
+    // 3. 保存起点和地图状态
+    saved_origin_pos = player_pos;
+    memcpy(saved_working_map, working_map, sizeof(saved_working_map));
+
+    // 4. 收集箱子/目标点位置 → items[]
+    *item_cnt = 0;
+    for (uint8 r = 0; r < MAP_ROWS; r++)
+        for (uint8 c = 0; c < MAP_COLS; c++)
+            if (map_data[r][c] == '$' && *item_cnt < 32) {
+                items[*item_cnt].object_pos = (GridPos_t){(int8)r, (int8)c};
+                items[*item_cnt].is_box     = 1;
+                items[*item_cnt].id         = 0xFF;
+                items[*item_cnt].valid      = 0;
+                (*item_cnt)++;
+            }
+    for (uint8 r = 0; r < MAP_ROWS; r++)
+        for (uint8 c = 0; c < MAP_COLS; c++)
+            if (map_data[r][c] == '.' && *item_cnt < 32) {
+                items[*item_cnt].object_pos = (GridPos_t){(int8)r, (int8)c};
+                items[*item_cnt].is_box     = 0;
+                items[*item_cnt].id         = 0xFF;
+                items[*item_cnt].valid      = 0;
+                (*item_cnt)++;
+            }
+
+    // 5. 无目标 → 空路径
+    if (*item_cnt == 0) { Global_Nav_Path.count = 0; return 1; }
+
+    // 6. 委托 fast_push_plan
+    return fast_push_plan(cam_map, items, *item_cnt, player_pos);
 }
 
 // =======================================================================
