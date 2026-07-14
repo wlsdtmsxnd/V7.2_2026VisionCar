@@ -369,7 +369,6 @@ static void scout_scan_poll(void) {
 volatile uint8 car_flow_state = 0;
 volatile uint8 car_error_code = 0;
 uint8 car_loop_count = 0;  // 🔴 循环轮次: 0=第一遍(快速推箱), 1=第二遍, 2=第三遍
-volatile uint8 next_round_trigger = 0;  // 🔴 KEY_4 触发下一轮
 
 void xy_speed_to_encoder(float Target_V_X, float Target_V_Y) {
     V_Fl_Move = Target_V_Y + Target_V_X;
@@ -1022,10 +1021,46 @@ void waypoint_add(float x, float y, float yaw) {
 // ==========================================
 // 路点状态机与主任务
 // ==========================================
+// 🔴 合并共线同向路点: (2,2)→(3,2)→(3,5)→(3,7) → (2,2)→(3,2)→(3,7)
+// 保留带 target_yaw 的路点 (侦察旋转点)
+static void simplify_collinear_waypoints(void) {
+    if (Global_Nav_Path.count < 3) return;
+
+    Waypoint_Path_t simplified;
+    simplified.count = 0;
+    simplified.points[0] = Global_Nav_Path.points[0];
+    simplified.count = 1;
+
+    for (uint8 i = 1; i < Global_Nav_Path.count - 1; i++) {
+        // 侦察终端路点 (有旋转) 必须保留
+        if (Global_Nav_Path.points[i].target_yaw >= 0.0f) {
+            simplified.points[simplified.count++] = Global_Nav_Path.points[i];
+            continue;
+        }
+
+        float dx1 = Global_Nav_Path.points[i].target_x - Global_Nav_Path.points[i-1].target_x;
+        float dy1 = Global_Nav_Path.points[i].target_y - Global_Nav_Path.points[i-1].target_y;
+        float dx2 = Global_Nav_Path.points[i+1].target_x - Global_Nav_Path.points[i].target_x;
+        float dy2 = Global_Nav_Path.points[i+1].target_y - Global_Nav_Path.points[i].target_y;
+
+        // 同向: dx 同号(或同零) 且 dy 同号(或同零)
+        uint8 same_x = (dx1 >  0.001f && dx2 >  0.001f) || (dx1 < -0.001f && dx2 < -0.001f) || (fabsf(dx1) < 0.001f && fabsf(dx2) < 0.001f);
+        uint8 same_y = (dy1 >  0.001f && dy2 >  0.001f) || (dy1 < -0.001f && dy2 < -0.001f) || (fabsf(dy1) < 0.001f && fabsf(dy2) < 0.001f);
+
+        if (same_x && same_y) continue; // 共线同向 → 跳过
+
+        simplified.points[simplified.count++] = Global_Nav_Path.points[i];
+    }
+
+    simplified.points[simplified.count++] = Global_Nav_Path.points[Global_Nav_Path.count - 1];
+    Global_Nav_Path = simplified;
+}
+
 void execute_global_path(void)
 {
     if (Global_Nav_Path.count > 0)
     {
+        simplify_collinear_waypoints();
         Nav_Curr_Waypoint = 0;
         action_state = 1;
     }
@@ -1223,9 +1258,7 @@ void car_control_main_task(void)
         case CAR_FLOW_EXEC_RETURN_HOME:
             if (Nav_Curr_Waypoint >= Global_Nav_Path.count && action_state == 0)
             {
-                // 🔴 返航点到达 → 等待 KEY_4 手动触发下一阶段
-                next_round_trigger = 0;
-                car_flow_state = CAR_FLOW_WAIT_NEXT_ROUND;
+                car_flow_state = CAR_FLOW_GOTO_FINAL;
             }
             break;
 
@@ -1274,17 +1307,6 @@ void car_control_main_task(void)
                     vision_uart_request_map();
                     car_flow_state = CAR_FLOW_WAIT_MAP;
                 }
-            }
-            break;
-
-        // 🔴🔴🔴 修改 2026-07-14 返航点手动起跑 🔴🔴🔴
-        // 改动说明: CAR_FLOW_WAIT_NEXT_ROUND — 返航到达后停在 (0.15,1.2),
-        //          等待 KEY_4 手动触发 → GOTO_FINAL → 下一轮。
-        // 🔴🔴🔴 修改结束 🔴🔴🔴
-        case CAR_FLOW_WAIT_NEXT_ROUND:
-            if (next_round_trigger) {
-                next_round_trigger = 0;
-                car_flow_state = CAR_FLOW_GOTO_FINAL;
             }
             break;
 

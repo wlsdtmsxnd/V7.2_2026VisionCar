@@ -41,8 +41,7 @@ typedef enum {
     CAR_FLOW_ERROR             = 11,
     CAR_FLOW_PLAN_FAST_PUSH    = 12,  // 🔴 无图案快速推箱子 (UART4收到21号触发→匈牙利指派)
     CAR_FLOW_GOTO_FINAL        = 13,  // 🔴 规划最终停车段 (返航快照后→0.5,1.3)
-    CAR_FLOW_EXEC_GOTO_FINAL   = 14,  // 🔴 执行最终停车段
-    CAR_FLOW_WAIT_NEXT_ROUND   = 15   // 🔴 等待按键开始下一轮 (KEY_4触发)
+    CAR_FLOW_EXEC_GOTO_FINAL   = 14   // 🔴 执行最终停车段
 } CarFlowState_t;
 
 typedef enum {
@@ -117,7 +116,6 @@ extern uint8 vision_snapshot_count;
 extern volatile uint8 car_flow_state;
 extern volatile uint8 car_error_code;
 extern uint8 car_loop_count;  // 🔴 循环轮次: 0=第一遍(快速推箱), 1=第二遍, 2=第三遍
-extern volatile uint8 next_round_trigger;  // 🔴 KEY_4 触发下一轮
 
 // ---- 侦察执行状态 (EXEC_SCOUT 阶段) ----
 extern uint8  scout_active;            // 1=侦察阶段激活

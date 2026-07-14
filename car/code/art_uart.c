@@ -249,10 +249,17 @@ static void uart1_finish_map_frame(void)
     vision_map_retry_count = retry_count;
 }
 
-// 🔴 新增：影子缓冲区校验通过后，提交到真实地图
+// 🔴 影子缓冲区校验通过后，提交到真实地图
 static void uart1_commit_map_frame(void)
 {
     hole_count = 0; // 重新统计本帧的空洞数
+
+    // 🔴 修复: @ 不应被特征锁存保留旧位置 (多帧叠加导致多个绿色起点)
+    //   每次提交前清除旧 @, 只保留本帧的 @ 位置
+    for (uint8 r = 0; r < MAP_ROWS; r++)
+        for (uint8 c = 0; c < MAP_COLS; c++)
+            if (map_get_grid(r, c) == '@')
+                map_set_grid(r, c, '-');
 
     for (uint8 r = 0; r < MAP_ROWS; r++)
     {

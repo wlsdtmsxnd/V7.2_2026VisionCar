@@ -146,16 +146,9 @@ void key_execute(void)
         // 不触发移动 — 等 KEY_4 发车统一执行
     }
 
-    // ---- KEY_4: 发车 / 下一轮触发 ----
+    // ---- KEY_4: 发车 ----
     if (key_short_pressed(KEY_4))
     {
-        // 🔴 等待下一轮状态: 触发下一轮而非完整重启
-        if (car_flow_state == CAR_FLOW_WAIT_NEXT_ROUND) {
-            next_round_trigger = 1;
-            key_clear_all_state();
-            return;
-        }
-
         car_error_code = CAR_ERROR_NONE;
         scout_active = 0;
         scout_wait_scan = 0;
@@ -186,12 +179,6 @@ void key_execute(void)
 static uint8 key_scan_is_allowed(void)
 {
     if (!Run)
-    {
-        return 1;
-    }
-
-    // 🔴 等待下一轮按键: 允许按键扫描 (车静止在终点)
-    if (car_flow_state == CAR_FLOW_WAIT_NEXT_ROUND)
     {
         return 1;
     }
