@@ -1258,13 +1258,22 @@ void car_control_main_task(void)
         case CAR_FLOW_EXEC_RETURN_HOME:
             if (Nav_Curr_Waypoint >= Global_Nav_Path.count && action_state == 0)
             {
-                // 🔴 最后一遍停在返航点, 不驶向 (0.5,1.3)
-                if (car_loop_count >= 2) {
-                    car_flow_state = CAR_FLOW_FINISHED;
-                    Run = 0;
-                    beep_count = 3;
-                } else {
-                    car_flow_state = CAR_FLOW_GOTO_FINAL;
+                // 🔴 返航点停顿3秒后再继续
+                static uint32 return_home_arrival_ms = 0;
+                static uint8  return_home_waiting = 0;
+
+                if (!return_home_waiting) {
+                    return_home_arrival_ms = System_Run_Ms;
+                    return_home_waiting = 1;
+                } else if (System_Run_Ms - return_home_arrival_ms >= 3000) {
+                    return_home_waiting = 0;
+                    if (car_loop_count >= 2) {
+                        car_flow_state = CAR_FLOW_FINISHED;
+                        Run = 0;
+                        beep_count = 3;
+                    } else {
+                        car_flow_state = CAR_FLOW_GOTO_FINAL;
+                    }
                 }
             }
             break;
