@@ -24,7 +24,7 @@
 #define ODOM_Y_DRIFT_PER_X    (-0.0148f)  // 里程计补偿：注入物理滑移量，防止位置环将其抵消
 
 // ---- 视觉快照融合参数 ----
-#define VISION_COOLDOWN_MAX  0   // 快照间隔: 0=无间隔, 每个非受限路点均快照
+#define VISION_COOLDOWN_MAX  1   // 快照间隔: 两次快照之间间隔路点数
 
 // ---- 🔴 快照触发前置条件: 底盘低速确认 (编码器实际反馈, 非目标速度) ----
 #define SNAPSHOT_WHEEL_PULSE_TH   3.0f   // 每5ms编码器脉冲阈值 (Filtered_Encoder), 可从2~5调
@@ -1258,19 +1258,21 @@ void car_control_main_task(void)
         case CAR_FLOW_EXEC_RETURN_HOME:
             if (Nav_Curr_Waypoint >= Global_Nav_Path.count && action_state == 0)
             {
-                car_flow_state = CAR_FLOW_GOTO_FINAL;
+                // 🔴 最后一遍停在返航点, 不驶向 (0.5,1.3)
+                if (car_loop_count >= 2) {
+                    car_flow_state = CAR_FLOW_FINISHED;
+                    Run = 0;
+                    beep_count = 3;
+                } else {
+                    car_flow_state = CAR_FLOW_GOTO_FINAL;
+                }
             }
             break;
 
         case CAR_FLOW_GOTO_FINAL:
         {
-            // 选择最接近当前航向的角度: 90° 或 270° (等距时默认270°)
-            float diff_90  = fabsf(angle_diff(90.0f,  IMU_Yaw_360));
-            float diff_270 = fabsf(angle_diff(270.0f, IMU_Yaw_360));
-            float final_yaw = (diff_90 < diff_270) ? 90.0f : 270.0f;
-
             waypoint_clear();
-            waypoint_add(0.5f, 1.3f, final_yaw);
+            waypoint_add(0.5f, 1.3f, -1.0f);  // 不旋转, 保持当前朝向
             execute_global_path();
             car_flow_state = CAR_FLOW_EXEC_GOTO_FINAL;
             break;
@@ -1366,11 +1368,25 @@ void move_state_machine(void)
                         scout_scan_timeout = 0;
                         scout_wait_scan = 1;
                     } else {
-                        // 🔴 仅返航点和地图接收点(GOTO_FINAL)执行视觉快照, 其余一律跳过
+                        // 返航点/GOTO_FINAL: 最高优先级, 不受限制, 强制快照
                         if (Vision_Trim_Enable
                             && Vision_Last_Update_Time > 0
                             && (car_flow_state == CAR_FLOW_EXEC_RETURN_HOME
                                 || car_flow_state == CAR_FLOW_EXEC_GOTO_FINAL)) {
+                            if (car_is_really_slow_for_snapshot()) {
+                                vision_vote_start();
+                                action_state = 5;
+                            }
+                        } else if (car_near_special_element()) {
+                            Nav_Curr_Waypoint++;
+                            action_state = 1;
+                        } else if (vision_snapshot_cooldown > 0) {
+                            vision_snapshot_cooldown--;
+                            Nav_Curr_Waypoint++;
+                            action_state = 1;
+                        } else if (car_flow_state != CAR_FLOW_EXEC_START_MOVE
+                                   && Vision_Trim_Enable
+                                   && Vision_Last_Update_Time > 0) {
                             if (car_is_really_slow_for_snapshot()) {
                                 vision_vote_start();
                                 action_state = 5;

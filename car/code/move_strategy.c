@@ -2692,24 +2692,37 @@ uint8 fast_push_plan(uint8 cam_map[MAP_ROWS][MAP_COLS], ScoutItem_t *items, uint
         memcpy(pairs, sorted_pairs, pair_cnt * sizeof(BoxTargetPair));
     }
 
-    // ==== 5. 记录路径 + 执行推箱子 ====
-    // 🔴 用 sim_map 副本隔离 box_push_main_with_pairs 的模拟副作用(bomb_explode 炸墙),
-    //    保护 saved_working_map(真实环境)不被污染。
+    // ==== 5. 执行推箱子 (≤3对穷举排列, >3对单次求解) ====
     {
         CarMoveResult final_result;
         memset(&final_result, 0, sizeof(CarMoveResult));
+        uint8 best_map[MAP_ROWS][MAP_COLS];
+        uint32 best_cost = 0xFFFFFFFFu;
+        uint8 found = 0;
 
-        uint8 sim_map[MAP_ROWS][MAP_COLS];
-        memcpy(sim_map, saved_working_map, sizeof(sim_map));
+        if (pair_cnt <= PUSH_ORDER_EXHAUSTIVE_MAX) {
+            // 🔴 穷举全部排列, 选最短时间方案 (与 push_box_plan_from_scout 一致)
+            uint8 base_map[MAP_ROWS][MAP_COLS];
+            memcpy(base_map, saved_working_map, sizeof(base_map));
+            found = select_shortest_pair_order(base_map, pairs, pair_cnt,
+                                               saved_origin_pos,
+                                               &final_result, best_map, &best_cost);
+        } else {
+            uint8 sim_map[MAP_ROWS][MAP_COLS];
+            memcpy(sim_map, saved_working_map, sizeof(sim_map));
+            if (box_push_main_with_pairs(sim_map, sim_map,
+                                         &final_result, pairs, pair_cnt,
+                                         saved_origin_pos)) {
+                found = 1;
+            }
+        }
 
-        if (!box_push_main_with_pairs(sim_map, sim_map,
-                                       &final_result, pairs, pair_cnt,
-                                       saved_origin_pos)) {
-            push_plan_fail_reason = 6;  // 🔴 推箱子求解失败
+        if (!found) {
+            push_plan_fail_reason = 6;
             return 0;
         }
 
-        // 🔴 混合滤波输出: 空载段拉绳平滑(对角线), 推载段正交(保持对齐)
+        // 混合滤波输出
         {
             float sx, sy;
             map_grid_to_meter(player.row, player.col, &sx, &sy);
