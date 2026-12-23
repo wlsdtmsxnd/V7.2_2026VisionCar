@@ -1,0 +1,39 @@
+# ============ 编译产物 ============
+# Keil MDK
+*.o
+*.d
+*.crf
+*.axf
+*.htm
+*.dep
+*.lnp
+*.lst
+*.map
+*.lib
+car/mdk/Objects/
+car/mdk/Listings/
+
+# IAR EWARM
+*.pbi
+*.cout
+*.sim
+*.dbgdt
+*.dni
+Debug/
+Release/
+Exe/
+
+# ============ IDE 本地用户文件 ============
+*.uvguix
+*.scvd
+JLinkLog.txt
+
+# ============ Python ============
+__pycache__/
+*.pyc
+
+# ============ 备份与系统 ============
+*.bak
+*~
+Thumbs.db
+.DS_Store
